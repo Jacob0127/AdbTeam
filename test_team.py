@@ -1,0 +1,276 @@
+"""本机回环集成测试，使用临时端口和内存 SSH 主机密钥。"""
+import concurrent.futures
+import json
+import logging
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import unittest
+
+import paramiko
+
+from team_link import Link, login, NewHost, RequestError, exact, copy_bytes, devices
+from team_server import TeamServer, LOOPBACK, DEFAULT_PORTS, background, bind_port
+
+
+def new_ports(count):
+    socks = [bind_port(0) for _ in range(count)]
+    ports = [s.getsockname()[1] for s in socks]
+    for sock in socks:
+        sock.close()
+    return ports
+
+
+def wait_until(check, timeout=6):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if check():
+            return
+        time.sleep(.025)
+    raise AssertionError("未按时满足测试条件")
+
+
+class TestSSH(paramiko.ServerInterface):
+    def __init__(self, address):
+        self.address = address
+
+    def check_auth_password(self, username, password):
+        return paramiko.AUTH_SUCCESSFUL if password == "local-test" else paramiko.AUTH_FAILED
+
+    def check_channel_direct_tcpip_request(self, chanid, origin, destination):
+        if destination == self.address:
+            return paramiko.OPEN_SUCCEEDED
+        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+
+def proxy(channel, address):
+    try:
+        with socket.create_connection(address) as sock:
+            background(copy_bytes, channel, sock)
+            copy_bytes(sock, channel)
+    finally:
+        try:
+            channel.close()
+        except EOFError:
+            pass  # 测试结束时 SSH transport 可能已先关闭。
+
+
+class SSHFixture:
+    def __init__(self, address):
+        self.sock = bind_port(0)
+        self.sock.settimeout(.2)
+        self.port = self.sock.getsockname()[1]
+        self.address = address
+        self.key = paramiko.RSAKey.generate(2048)
+        self.running = True
+        self.transports = []
+        background(self.serve)
+
+    def serve(self):
+        while self.running:
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            background(self.run, conn)
+
+    def run(self, conn):
+        tr = paramiko.Transport(conn)
+        self.transports.append(tr)
+        tr.add_server_key(self.key)
+        try:
+            tr.start_server(server=TestSSH(self.address))
+            while tr.is_active():
+                channel = tr.accept(.25)
+                if channel is not None:
+                    background(proxy, channel, self.address)
+        except (OSError, EOFError, paramiko.SSHException):
+            pass
+        finally:
+            tr.close()
+
+    def config(self, username, token):
+        return dict(host=LOOPBACK, ssh_user="test", password="local-test", ssh_port=self.port,
+                    api_port=self.address[1], token=token, username=username,
+                    fingerprint=self.key.fingerprint)
+
+    def close(self):
+        self.running = False
+        self.sock.close()
+        for tr in self.transports:
+            tr.close()
+
+
+class Echo:
+    def __init__(self, name):
+        self.sock = bind_port(0)
+        self.port = self.sock.getsockname()[1]
+        self.name = name
+        self.sock.settimeout(.2)
+        background(self.run)
+
+    def run(self):
+        while self.sock.fileno() != -1:
+            try:
+                sock, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            background(self.echo, sock)
+
+    def echo(self, sock):
+        try:
+            with sock:
+                while True:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    sock.sendall(data)
+        except OSError:
+            pass
+
+
+class Integration(unittest.TestCase):
+    def setUp(self):
+        self.token = secrets.token_urlsafe(20)
+        self.ports = new_ports(10)
+        self.server = TeamServer(self.token, 0, self.ports)
+        self.addCleanup(self.server.server_close)
+        background(self.server.serve_forever, .05)
+        self.addCleanup(self.server.shutdown)
+        self.fixture = SSHFixture(self.server.server_address)
+        self.addCleanup(self.fixture.close)
+
+    def link(self, name, echo=True):
+        cfg = self.fixture.config(name, self.token)
+        ssh = login(cfg)
+        self.addCleanup(ssh.close)
+        link = Link(ssh, cfg)
+        if echo:
+            local = Echo(name)
+            self.addCleanup(local.sock.close)
+            link.adb_port = local.port
+        return link
+
+    def start(self, link, port=None, **kwargs):
+        stop = threading.Event()
+        grant = link.attach(link.cfg["username"], port, **kwargs)
+        def loop():
+            while not stop.wait(.01):
+                try:
+                    link.tick(link.cfg["username"], lambda _: None)
+                except (RequestError, OSError, EOFError):
+                    break
+        thread = background(loop)
+        def end():
+            stop.set()
+            thread.join(timeout=3)
+            link.release()
+        self.addCleanup(end)
+        return grant
+
+    def test_concurrent_takeover(self):
+        self.assertEqual(len(DEFAULT_PORTS), 10)
+        self.assertNotIn(5037, DEFAULT_PORTS)
+        links = [self.link("同事%s" % i) for i in range(10)]
+        with concurrent.futures.ThreadPoolExecutor(10) as executor:
+            grants = list(executor.map(self.start, links))
+        self.assertEqual({g["port"] for g in grants}, set(self.ports))
+        extra = self.link("新同事")
+        status = extra.status()
+        self.assertEqual(status["pool"]["free"], 0)
+        self.assertNotIn(grants[0]["resume"], json.dumps(status))
+        with self.assertRaises(RequestError):
+            extra.attach("new")
+        streams = []
+        for grant in grants:
+            conn = socket.create_connection((LOOPBACK, grant["port"]), 6)
+            self.addCleanup(conn.close)
+            streams.append(conn)
+        def echo(i):
+            message = os.urandom(16384 + i)
+            streams[i].sendall(message)
+            self.assertEqual(message, exact(streams[i], len(message)))
+        with concurrent.futures.ThreadPoolExecutor(10) as executor:
+            list(executor.map(echo, range(10)))
+        old = grants[0]
+        port = old["port"]
+        with self.assertRaises(RequestError):
+            extra.attach("new", port)
+        self.start(extra, port, expected=old["lease_id"])
+        wait_until(lambda: not links[0].control)
+        try:
+            self.assertEqual(streams[0].recv(1), b"")
+        except ConnectionResetError:
+            pass
+        for i in range(1, 10):
+            echo(i)
+        with socket.create_connection((LOOPBACK, port), 5) as conn:
+            conn.sendall(b"new")
+            self.assertEqual(exact(conn, 3), b"new")
+        with self.assertRaises(RequestError):
+            links[0].attach("", port, resume=old["resume"])
+        with self.assertRaises(RequestError):
+            links[0].attach("", port, expected=old["lease_id"])
+        self.assertEqual(len(extra.status()["leases"]), 10)
+
+    def test_auth_resume_release(self):
+        cfg = self.fixture.config("A", self.token)
+        with self.assertRaises(NewHost):
+            login(dict(cfg, fingerprint=""))
+        with self.assertRaises(RequestError):
+            login(dict(cfg, fingerprint="wrong"))
+        link = self.link("A")
+        link.cfg["token"] = "wrong"
+        with self.assertRaises(RequestError):
+            link.status()
+        link.cfg["token"] = self.token
+        port = self.ports[0]
+        grant = link.attach("dev", port)
+        link.clear()
+        wait_until(lambda: not self.server.pool.owners)
+        link.attach("dev", port, resume=grant["resume"])
+        link.release()
+        self.assertEqual(link.status()["pool"]["free"], 10)
+        with self.assertRaises(RequestError):
+            link.attach("dev", port, resume=grant["resume"])
+
+    def test_external_and_timeout(self):
+        external = bind_port(0)
+        self.addCleanup(external.close)
+        p = external.getsockname()[1]
+        server = TeamServer(self.token, 0, [p])
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.pool.status()["pool"]["occupied_by_other"], [p])
+        external.close()
+        server.pool.retry_busy_ports()
+        self.assertEqual(server.pool.status()["pool"]["free"], 1)
+        link = self.link("A")
+        self.server.pool.timeout = .4
+        link.attach("test", self.ports[1])
+        wait_until(lambda: not self.server.pool.owners)
+        self.assertEqual(link.status()["pool"]["free"], 10)
+
+    @unittest.skipUnless(os.getenv("TEAM_TEST_ADB") and shutil.which("adb"), "设置 TEAM_TEST_ADB=1 使用本机 ADB")
+    def test_real_adb(self):
+        serials, _ = devices()
+        link = self.link("real", echo=False)
+        grant = self.start(link)
+        args = ["adb", "-H", LOOPBACK, "-P", str(grant["port"]), "devices"]
+        out = subprocess.check_output(args, timeout=15).decode("utf8")
+        self.assertIn("List of devices attached", out)
+        for serial in filter(None, serials.split(", ")):
+            self.assertIn(serial, out)
+
+
+if __name__ == "__main__":
+    logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+    unittest.main(verbosity=2)
+

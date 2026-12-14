@@ -1,0 +1,37 @@
+# Local environments and Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+
+# PyInstaller and release files
+build/
+dist/
+*.spec
+*.exe
+*.zip
+
+# Local credentials, logs and state
+.env
+.env.*
+.adb-team/
+.adb_tunnel*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.log
+*.db
+*.db-*
+
+# Editors and desktop files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
