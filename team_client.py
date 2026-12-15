@@ -11,10 +11,10 @@ import paramiko
 from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QPushButton, QRadioButton, QScrollArea, QSystemTrayIcon,
+    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from team_link import Link, NewHost, RequestError, devices, login
 from team_config import (
@@ -238,6 +238,8 @@ class MainWindow(QMainWindow):
         self.options = self.cfg["options"]
         self.tray = None
         self.switching_to = None
+        self.server_checks = []
+        self.profile_edits = {}
         self.notified_to_tray = False
         self.device_set = None
         self.build()
@@ -274,58 +276,64 @@ class MainWindow(QMainWindow):
         main.setSpacing(16)
         outer.addLayout(main, 1)
         left = card(main)
-        left.parentWidget().setFixedWidth(300)
+        left.parentWidget().setFixedWidth(320)
         left.addWidget(label("服务器连接", "title"))
-        self.profiles = QComboBox()
-        self.profiles.currentIndexChanged.connect(self.select_profile)
-        self.profiles.setMaxVisibleItems(8)
-        self.profiles.setMinimumContentsLength(18)
-        self.profiles.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        left.addWidget(self.profiles)
-        actions = QHBoxLayout()
-        actions.addWidget(button("新增服务器", self.new_profile, "text"))
-        actions.addWidget(button("删除", self.delete_profile, "text"))
-        left.addLayout(actions)
-        self.edits = {}
-        active = self.current_profile()
-        for name, caption, hint, default in (
-            ("host", "SSH 服务器", "主机名或 IP 地址", ""),
-            ("ssh_user", "SSH 账号", "服务器登录用户名", ""),
-            ("password", "SSH 密码", "使用密钥登录时留空", ""),
-            ("token", "团队口令", "由服务端管理员提供", ""),
-        ):
-            value = active.get(name, default)
-            edit = QLineEdit(value)
-            edit.setPlaceholderText(hint)
-            if name in ("password", "token"):
-                edit.setEchoMode(QLineEdit.EchoMode.Password)
-            self.edits[name] = edit
-            left.addWidget(label(caption, "small"))
-            left.addWidget(edit)
+
+        header = QHBoxLayout()
+        header.addWidget(label("已保存的服务器", "small"))
+        header.addStretch()
+        plus = button("+", self.new_profile, "text")
+        plus.setToolTip("新增服务器连接")
+        header.addWidget(plus)
+        self.batch_delete = button("−", self.delete_selected_profiles, "text")
+        self.batch_delete.setToolTip("删除勾选的服务器")
+        header.addWidget(self.batch_delete)
+        left.addLayout(header)
+
+        self.server_scroll = QScrollArea()
+        self.server_scroll.setWidgetResizable(True)
+        self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.server_scroll.setMaximumHeight(230)
+        self.server_scroll.setMinimumHeight(130)
+        self.server_host = QWidget()
+        self.server_rows = QVBoxLayout(self.server_host)
+        self.server_rows.setContentsMargins(0, 0, 0, 0)
+        self.server_rows.setSpacing(4)
+        self.server_rows.addStretch()
+        self.server_scroll.setWidget(self.server_host)
+        left.addWidget(self.server_scroll)
+        self.server_summary = label("选择一行使用服务器；勾选后可批量删除", "small")
+        self.server_summary.setWordWrap(True)
+        left.addWidget(self.server_summary)
+
         self.username = QLineEdit(current_username())
         self.username.setReadOnly(True)
         self.username.setEnabled(False)
-        left.addWidget(label("显示名（本机用户名）", "small"))
+        left.addWidget(label("显示名（本机用户名，不可修改）", "small"))
         left.addWidget(self.username)
+
         self.remember = QCheckBox("保存密码和团队口令")
         self.remember.setChecked(bool(self.options["save_password"]))
         left.addWidget(self.remember)
-        self.advanced = button("端口、密钥、ADB 与后台设置", self.settings, "text")
+        self.advanced = button("后台与连接设置", self.settings, "text")
         left.addWidget(self.advanced)
         self.enter = button("登录并查看端口", self.toggle, "primary")
         left.addWidget(self.enter)
         left.addStretch()
+
         sub = QHBoxLayout()
         sub.addWidget(label("本机设备", "title"))
         sub.addStretch()
         sub.addWidget(button("刷新", self.check_devices, "text"))
         left.addLayout(sub)
         self.device = label("正在检测…", "small")
-        self.device.setMaximumWidth(246)
+        self.device.setMaximumWidth(276)
         self.device.setWordWrap(True)
         self.device.setMaximumHeight(52)
         left.addWidget(self.device)
         left.addWidget(label("转发后可访问本机全部 ADB 设备", "small"))
+
         right = QVBoxLayout()
         main.addLayout(right, 1)
         right.setSpacing(12)
@@ -378,42 +386,143 @@ class MainWindow(QMainWindow):
     def profile_text(self, profile):
         return profile.get("name") or profile.get("host") or "新服务器"
 
+    def profile_subtitle(self, profile):
+        host = profile.get("host") or "未填写地址"
+        user = profile.get("ssh_user") or "未填写账号"
+        return "%s  ·  SSH %s  ·  %s" % (host, profile.get("ssh_port", 22), user)
+
+    def clear_server_rows(self):
+        while self.server_rows.count() > 1:
+            item = self.server_rows.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.server_checks = []
+
     def refresh_profiles(self):
-        self.profiles.blockSignals(True)
-        self.profiles.clear()
-        for profile in self.cfg["servers"]:
-            self.profiles.addItem(self.profile_text(profile))
-        self.profiles.setCurrentIndex(int(self.cfg["active"]))
-        self.profiles.blockSignals(False)
+        self.clear_server_rows()
+        active = int(self.cfg.get("active", 0))
+        for index, profile in enumerate(self.cfg["servers"]):
+            row = QFrame()
+            row.setObjectName("serverRow")
+            row.setStyleSheet(
+                "QFrame#serverRow{background:#f8faff;border:1px solid #dde5f0;"
+                "border-radius:7px;} QLabel{font-size:13px;}")
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(8, 6, 6, 6)
+            layout.setSpacing(5)
+            radio = QRadioButton("使用")
+            radio.setChecked(index == active)
+            radio.setToolTip("使用此服务器")
+            radio.clicked.connect(lambda checked, n=index: self.select_profile(n) if checked else None)
+            layout.addWidget(radio)
+            text = QVBoxLayout()
+            text.setSpacing(0)
+            name = label(self.profile_text(profile), "small")
+            name.setStyleSheet("font-weight:600;color:#263b59;")
+            text.addWidget(name)
+            sub = label(self.profile_subtitle(profile), "small")
+            sub.setStyleSheet("color:#7a8aa0;font-size:12px;")
+            text.addWidget(sub)
+            layout.addLayout(text, 1)
+            check = QCheckBox()
+            check.setToolTip("仅勾选，不会切换或连接服务器")
+            layout.addWidget(check)
+            self.server_checks.append(check)
+            gear = button("设置", lambda _, n=index: self.edit_profile(n), "text")
+            gear.setToolTip("编辑服务器信息")
+            layout.addWidget(gear)
+            minus = button("−", lambda _, n=index: self.delete_profile(n), "text")
+            minus.setToolTip("删除此服务器")
+            layout.addWidget(minus)
+            self.server_rows.insertWidget(self.server_rows.count() - 1, row)
+        self.server_summary.setText(
+            "共 %s 个服务器；选择“使用”切换，勾选后可批量删除" % len(self.cfg["servers"]))
+
+    def profile_dialog(self, profile=None, title="服务器连接"):
+        profile = dict(profile or default_profile())
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(440, 500)
+        outer = QVBoxLayout(dialog)
+        form = QFormLayout()
+        inputs = {}
+        save_checked = bool(
+            profile.get("password") or profile.get("token"))
+        save_box = QCheckBox("保存 SSH 密码和团队口令")
+        save_box.setChecked(save_checked)
+        fields = (
+            ("name", "配置名称", profile.get("name") or ""),
+            ("host", "SSH 服务器", profile.get("host") or ""),
+            ("ssh_user", "SSH 账号", profile.get("ssh_user") or ""),
+            ("password", "SSH 密码", unprotect_secret(profile.get("password"))),
+            ("token", "团队口令", unprotect_secret(profile.get("token"))),
+            ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
+            ("api_port", "管理端口", profile.get("api_port", 8000)),
+            ("key", "SSH 私钥路径", profile.get("key") or ""),
+            ("adb", "ADB 路径", profile.get("adb") or "adb"),
+        )
+        for key, caption, value in fields:
+            edit = QLineEdit(str(value))
+            edit.setMinimumWidth(280)
+            if key in ("password", "token"):
+                edit.setEchoMode(QLineEdit.EchoMode.Password)
+            inputs[key] = edit
+            form.addRow(caption, edit)
+        outer.addLayout(form)
+        outer.addWidget(save_box)
+        hint = label("密码和团队口令只在勾选保存时写入本机配置。", "small")
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        outer.addWidget(buttons)
+        if not dialog.exec():
+            return None
+        data = {key: edit.text() if key in ("password", "token") else edit.text().strip()
+                for key, edit in inputs.items()}
+        try:
+            data["ssh_port"] = int(data["ssh_port"])
+            data["api_port"] = int(data["api_port"])
+            if not (0 < data["ssh_port"] < 65536 and 0 < data["api_port"] < 65536):
+                raise ValueError
+        except ValueError:
+            QMessageBox.warning(self, "服务器连接", "端口必须是 1 到 65535 的整数。")
+            return None
+        if not data["host"]:
+            QMessageBox.warning(self, "服务器连接", "SSH 服务器不能为空。")
+            return None
+        data["name"] = data["name"] or data["host"]
+        data["save_password"] = save_box.isChecked()
+        self.options["save_password"] = save_box.isChecked()
+        self.remember.setChecked(save_box.isChecked())
+        if save_box.isChecked():
+            data["password"] = protect_secret(data["password"])
+            data["token"] = protect_secret(data["token"])
+        else:
+            data.pop("password", None)
+            data.pop("token", None)
+        return data
 
     def load_profile(self, profile):
-        for name, edit in self.edits.items():
-            value = profile.get(name, "")
-            if name in ("password", "token"):
-                value = unprotect_secret(value)
-            edit.setText(value or "")
         self.username.setText(current_username())
         self.remember.setChecked(bool(self.options.get("save_password")))
 
     def form_profile(self):
-        profile = dict(self.current_profile())
-        for name, edit in self.edits.items():
-            profile[name] = edit.text() if name in ("password", "token") else edit.text().strip()
-        profile["name"] = profile.get("host") or profile.get("name") or "新服务器"
-        profile["name"] = profile.get("host") or profile.get("name") or "新服务器"
-        return profile
+        return dict(self.current_profile())
 
     def save_profile(self, profile):
-        stored = dict(profile)
-        if not self.options.get("save_password"):
-            stored.pop("password", None)
-            stored.pop("token", None)
-        self.cfg["servers"][int(self.cfg["active"])] = stored
+        self.cfg["servers"][int(self.cfg["active"])] = profile
         save_config(self.cfg, CONFIG)
         self.refresh_profiles()
 
     def select_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
+            return
+        if index == int(self.cfg.get("active", 0)) and not self.worker:
+            self.refresh_profiles()
             return
         self.cfg["active"] = index
         self.load_profile(self.cfg["servers"][index])
@@ -424,23 +533,36 @@ class MainWindow(QMainWindow):
             self.note("正在断开当前服务器并切换…")
             self.worker.stop.set()
             self.enter.setEnabled(False)
+        self.refresh_profiles()
 
     def new_profile(self):
-        if self.worker:
-            self.note("请先退出当前登录", True)
+        data = self.profile_dialog(default_profile(), "新增服务器连接")
+        if data is None:
             return
-        self.cfg["servers"].append(default_profile())
+        self.cfg["servers"].append(data)
         self.cfg["active"] = len(self.cfg["servers"]) - 1
+        save_config(self.cfg, CONFIG)
         self.refresh_profiles()
-        self.load_profile(self.current_profile())
-        self.edits["host"].setFocus()
+        self.check_devices()
 
-    def delete_profile(self):
-        if self.worker:
-            self.note("请先退出当前登录", True)
+    def edit_profile(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
             return
-        index = int(self.cfg["active"])
-        if not self.confirm("删除服务器配置", "删除当前服务器配置吗？"):
+        was_active = index == int(self.cfg.get("active", 0))
+        data = self.profile_dialog(self.cfg["servers"][index], "编辑服务器连接")
+        if data is None:
+            return
+        self.cfg["servers"][index] = data
+        if was_active:
+            self.cfg["active"] = index
+        save_config(self.cfg, CONFIG)
+        self.refresh_profiles()
+
+    def delete_profile(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
+            return
+        profile = self.cfg["servers"][index]
+        if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
             return
         del self.cfg["servers"][index]
         if not self.cfg["servers"]:
@@ -448,7 +570,21 @@ class MainWindow(QMainWindow):
         self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1)
         save_config(self.cfg, CONFIG)
         self.refresh_profiles()
-        self.load_profile(self.current_profile())
+
+    def delete_selected_profiles(self):
+        indexes = [i for i, check in enumerate(self.server_checks) if check.isChecked()]
+        if not indexes:
+            QMessageBox.information(self, "删除服务器", "请先勾选要删除的服务器。")
+            return
+        if not self.confirm("批量删除服务器", "确定删除勾选的 %s 个服务器吗？" % len(indexes)):
+            return
+        for index in reversed(indexes):
+            del self.cfg["servers"][index]
+        if not self.cfg["servers"]:
+            self.cfg["servers"].append(default_profile())
+        self.cfg["active"] = min(int(self.cfg.get("active", 0)), len(self.cfg["servers"]) - 1)
+        save_config(self.cfg, CONFIG)
+        self.refresh_profiles()
 
     def setup_tray(self):
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -486,43 +622,51 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def settings(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("ADB Team 设置")
-        form = QFormLayout(dlg)
-        profile = self.current_profile()
-        inputs = {}
-        for key, title, val in (("ssh_port", "SSH 端口", 22), ("api_port", "管理端口", 8000), ("key", "私钥路径", ""), ("adb", "ADB 路径", "adb")):
-            inputs[key] = QLineEdit(str(profile.get(key, val)))
-            inputs[key].setMinimumWidth(330)
-            form.addRow(title, inputs[key])
+        dialog = QDialog(self)
+        dialog.setWindowTitle("后台与连接设置")
+        form = QFormLayout(dialog)
         interval = QLineEdit(str(self.options["device_interval"]))
         form.addRow("无设备检查间隔（秒）", interval)
         checks = {}
-        for key, title in (("start_with_windows", "开机自动启动"), ("auto_connect", "启动时自动连接"), ("device_notifications", "设备插拔通知"), ("stop_when_empty", "无设备时停止转发"), ("save_password", "保存密码和团队口令")):
-            checks[key] = QCheckBox(title)
-            checks[key].setChecked(bool(self.options.get(key)))
-            form.addRow(checks[key])
-        group = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        group.accepted.connect(dlg.accept)
-        group.rejected.connect(dlg.reject)
-        form.addRow(group)
-        if dlg.exec():
-            try:
-                values = {key: int(item.text()) for key, item in inputs.items() if key in ("ssh_port", "api_port")}
-                values.update({key: item.text().strip() for key, item in inputs.items() if key in ("key", "adb")})
-                values["device_interval"] = max(5, int(interval.text()))
-            except ValueError:
-                self.note("请输入有效端口和检查间隔", True)
-                return
-            profile.update({key: values[key] for key in ("ssh_port", "api_port", "key", "adb")})
-            for key in checks:
-                self.options[key] = checks[key].isChecked()
-            self.options["device_interval"] = values["device_interval"]
-            self.remember.setChecked(bool(self.options["save_password"]))
-            set_startup(bool(self.options["start_with_windows"]))
-            save_config(self.cfg, CONFIG)
-            self.timer.setInterval(self.options["device_interval"] * 1000)
-            self.check_devices()
+        for key, text in (
+            ("start_with_windows", "开机自动启动"),
+            ("auto_connect", "启动时自动连接"),
+            ("device_notifications", "设备插拔通知"),
+            ("stop_when_empty", "无在线设备时停止转发"),
+            ("save_password", "保存密码和团队口令"),
+        ):
+            box = QCheckBox(text)
+            box.setChecked(bool(self.options.get(key)))
+            checks[key] = box
+            form.addRow(box)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if not dialog.exec():
+            return
+        try:
+            new_interval = max(5, int(interval.text().strip() or DEFAULT_INTERVAL))
+        except ValueError:
+            QMessageBox.warning(self, "设置", "检查间隔必须是至少 5 秒的整数。")
+            return
+        for key, box in checks.items():
+            self.options[key] = box.isChecked()
+        self.options["device_interval"] = new_interval
+        self.remember.setChecked(bool(self.options["save_password"]))
+        if self.options["save_password"]:
+            for profile in self.cfg["servers"]:
+                profile["password"] = protect_secret(profile.get("password", ""))
+                profile["token"] = protect_secret(profile.get("token", ""))
+        else:
+            for profile in self.cfg["servers"]:
+                profile.pop("password", None)
+                profile.pop("token", None)
+        if not set_startup(bool(self.options["start_with_windows"])):
+            QMessageBox.warning(self, "设置", "无法更新 Windows 开机自启设置。")
+        save_config(self.cfg, CONFIG)
+        self.timer.setInterval(new_interval * 1000)
 
     def note(self, msg, error=False):
         self.notice.setText(msg)
@@ -540,7 +684,7 @@ class MainWindow(QMainWindow):
         self.enter.setEnabled(True)
         self.state.setText("●   未登录")
         self.summary.setText("登录后自动刷新")
-        for widget in [*self.edits.values(), self.advanced, self.profiles, self.remember]:
+        for widget in (self.advanced, self.server_scroll, self.batch_delete, self.remember):
             widget.setEnabled(True)
         self.set_port(0)
         if self.switching_to is not None:
@@ -584,26 +728,25 @@ class MainWindow(QMainWindow):
             self.render()
             self.note("已请求退出登录")
             return
-        profile = self.form_profile()
+        profile = dict(self.current_profile())
         cfg = dict(profile)
         cfg["username"] = current_username()
         if not all(cfg.get(key) for key in ("host", "ssh_user", "token")):
-            self.note("请填写服务器、SSH 账号和团队口令", True)
+            self.note("请点击服务器行的“设置”填写连接信息", True)
+            self.edit_profile(int(self.cfg["active"]))
             return
         if not cfg.get("password") and not cfg.get("key"):
             self.note("请填写 SSH 密码或私钥路径", True)
+            self.edit_profile(int(self.cfg["active"]))
             return
-        self.options["save_password"] = self.remember.isChecked()
-        if self.options["save_password"]:
-            profile["password"] = protect_secret(cfg.get("password", ""))
-            profile["token"] = protect_secret(cfg.get("token", ""))
-        else:
-            profile.pop("password", None)
-            profile.pop("token", None)
-        self.save_profile(profile)
+        if cfg.get("password", "").startswith("dpapi:"):
+            cfg["password"] = unprotect_secret(cfg["password"])
+        if cfg.get("token", "").startswith("dpapi:"):
+            cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
-        for widget in [*self.edits.values(), self.advanced, self.profiles, self.remember]:
+        self.remember.setChecked(bool(self.options.get("save_password")))
+        for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(False)
         self.enter.setText("取消登录")
         self.state.setText("●   登录中")
