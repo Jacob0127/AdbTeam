@@ -318,9 +318,6 @@ class MainWindow(QMainWindow):
         left.addWidget(label("显示名（本机用户名，不可修改）", "small"))
         left.addWidget(self.username)
 
-        self.remember = QCheckBox("每个服务器可单独保存凭据")
-        self.remember.setEnabled(False)
-        left.addWidget(self.remember)
         self.advanced = button("后台与连接设置", self.settings, "text")
         left.addWidget(self.advanced)
         self.enter = button("登录并查看端口", self.toggle, "primary")
@@ -565,7 +562,6 @@ class MainWindow(QMainWindow):
 
     def load_profile(self, profile):
         self.username.setText(current_username())
-        self.remember.setChecked(bool(self.current_profile().get("save_credentials", False)))
 
     def form_profile(self):
         return dict(self.current_profile())
@@ -730,7 +726,7 @@ class MainWindow(QMainWindow):
         self.enter.setEnabled(True)
         self.state.setText("●   未登录")
         self.summary.setText("登录后自动刷新")
-        for widget in (self.advanced, self.server_scroll, self.batch_delete, self.remember):
+        for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(True)
         self.set_port(0)
         if self.switching_to is not None:
@@ -792,7 +788,6 @@ class MainWindow(QMainWindow):
             cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
-        self.remember.setChecked(bool(self.current_profile().get("save_credentials", False)))
         for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(False)
         self.enter.setText("取消登录")
