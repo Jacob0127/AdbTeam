@@ -21,6 +21,11 @@ from urllib.parse import unquote, urlsplit
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORTS = tuple(p for p in range(5030, 5041) if p != 5037)
 DEFAULT_CONTROL = 8000
+DEFAULT_INITIAL_PORTS = 3
+DEFAULT_SCALE_THRESHOLD = 70
+DEFAULT_SCALE_STEP = 50
+DEFAULT_SCALE_DOWN_AFTER = 300
+DEFAULT_SCALE_DOWN_USAGE = 30
 MAX_LINE = 8192
 OPEN_TIMEOUT = 12
 HEARTBEAT_TIMEOUT = 25
@@ -165,10 +170,19 @@ def background(target, *args):
 
 
 class PortPool:
-    """所有权切换与分派共用一把锁。只有本服务创建的 Stream 才能被接管操作断开。"""
-    def __init__(self, ports, timeout=HEARTBEAT_TIMEOUT):
+    """动态管理候选端口；仅监听当前容量内的端口。"""
+    def __init__(self, ports, timeout=HEARTBEAT_TIMEOUT,
+                 initial=None, threshold=DEFAULT_SCALE_THRESHOLD,
+                 step=DEFAULT_SCALE_STEP, scale_down_after=DEFAULT_SCALE_DOWN_AFTER,
+                 scale_down_usage=DEFAULT_SCALE_DOWN_USAGE):
         self.ports = tuple(sorted(ports))
         self.timeout = timeout
+        self.minimum = max(1, min(len(self.ports), int(initial or DEFAULT_INITIAL_PORTS)))
+        self.capacity = self.minimum
+        self.threshold = max(1, min(100, int(threshold)))
+        self.step = max(1, min(100, int(step)))
+        self.scale_down_after = max(0, int(scale_down_after))
+        self.scale_down_usage = max(1, min(99, int(scale_down_usage)))
         self.lock = threading.RLock()
         self.listeners = {}
         self.owners = {}
@@ -177,6 +191,79 @@ class PortPool:
         self.events = collections.deque(maxlen=100)
         self.stopping = threading.Event()
         self.thread = None
+        self.last_scale_up = None
+        self.last_scale_down = None
+        self.idle_since = time.monotonic()
+
+    def active_ports(self):
+        return self.ports[:self.capacity]
+
+    def usage_percent(self):
+        if not self.capacity:
+            return 0
+        active = self.active_ports()
+        occupied = sum(1 for port in active if port in self.owners or port not in self.listeners)
+        return int(round(occupied * 100.0 / len(active)))
+
+    def capacity_step(self):
+        return max(1, int(round(self.capacity * self.step / 100.0)))
+
+    def can_scale_up(self):
+        return self.capacity < len(self.ports)
+
+    def scale_up(self):
+        with self.lock:
+            if not self.can_scale_up():
+                return False
+            previous = self.capacity
+            new_capacity = self.capacity + self.capacity_step()
+            self.capacity = min(len(self.ports), max(self.capacity + 1, new_capacity))
+            added = self.active_ports()[previous:self.capacity]
+            for port in added:
+                if port not in self.listeners:
+                    try:
+                        self.listeners[port] = bind_port(port)
+                    except OSError:
+                        continue
+            self.last_scale_up = time.monotonic()
+            self.idle_since = self.last_scale_up
+            LOG.info("端口池自动扩容 %s -> %s（新增候选 %s）",
+                     previous, self.capacity, ",".join(map(str, added)))
+            return True
+
+    def scale_down(self):
+        with self.lock:
+            if self.capacity <= self.minimum:
+                return False
+            active = self.active_ports()
+            free_tail = []
+            for port in reversed(active[self.minimum:]):
+                if port in self.owners:
+                    break
+                free_tail.append(port)
+            if not free_tail:
+                return False
+            target = max(self.minimum, self.capacity - max(1, len(free_tail) // 2))
+            target = max(self.minimum, target)
+            removed = active[target:self.capacity]
+            if any(port in self.owners for port in removed):
+                removable = []
+                for port in reversed(removed):
+                    if port in self.owners:
+                        break
+                    removable.append(port)
+                if not removable:
+                    return False
+                target = self.capacity - len(removable)
+            for port in active[target:self.capacity]:
+                listener = self.listeners.pop(port, None)
+                if listener is not None:
+                    listener.close()
+            self.capacity = target
+            self.last_scale_down = time.monotonic()
+            self.idle_since = self.last_scale_down
+            LOG.info("端口池自动缩容到 %s", self.capacity)
+            return True
 
     def start(self):
         self.retry_busy_ports()
@@ -184,7 +271,7 @@ class PortPool:
 
     def retry_busy_ports(self):
         with self.lock:
-            for port in self.ports:
+            for port in self.active_ports():
                 if port not in self.listeners:
                     try:
                         self.listeners[port] = bind_port(port)
@@ -199,10 +286,11 @@ class PortPool:
 
     def status(self):
         with self.lock:
+            active = self.active_ports()
             ports = []
             leases = []
             blocked = []
-            for port in self.ports:
+            for port in active:
                 owner = self.owners.get(port)
                 if owner:
                     state = "used"
@@ -217,10 +305,14 @@ class PortPool:
                 "ok": True, "protocol": 2, "server_time": time.time(),
                 "heartbeat_timeout": self.timeout,
                 "expected_adb_version": os.getenv("ADB_TUNNEL_ADB_VERSION", ""),
-                "pool": {"ports": ports, "start": self.ports[0], "end": self.ports[-1],
-                         "total": len(ports), "used": len(leases),
-                         "free": len(ports) - len(leases) - len(blocked),
-                         "occupied_by_other": blocked, "quarantined": 0},
+                "pool": {"ports": ports, "start": active[0], "end": active[-1],
+                         "total": len(active), "used": len(leases),
+                         "free": len(active) - len(leases) - len(blocked),
+                         "occupied_by_other": blocked, "quarantined": 0,
+                         "capacity": self.capacity, "minimum": self.minimum,
+                         "maximum": len(self.ports), "usage_percent": self.usage_percent(),
+                         "threshold": self.threshold, "step_percent": self.step,
+                         "scale_down_after": self.scale_down_after},
                 "leases": leases,
             }
 
@@ -230,7 +322,15 @@ class PortPool:
         expected = field(request, "expected_lease_id")
         resume = field(request, "resume")
         if port is not None and (type(port) is not int or port not in self.ports):
-            raise Rejected("请选择列表内的端口", 422)
+            raise Rejected("请选择候选端口列表内的端口", 422)
+
+        if port is not None and port not in self.active_ports() and not resume:
+            # Switching to a valid-but-not-yet-enabled candidate enables it.
+            while port not in self.active_ports() and self.can_scale_up():
+                before = self.capacity
+                self.scale_up()
+                if self.capacity == before:
+                    break
         if type(force) is not bool or (force and (not expected or not port or resume)):
             raise Rejected("强制转发需指定端口并确认当前占用记录", 422)
         if resume and not port:
@@ -240,15 +340,18 @@ class PortPool:
             if self.stopping.is_set():
                 raise Rejected("服务正在停止", 503)
             if port is None:
-                port = next((p for p in self.ports
+                port = next((p for p in self.active_ports()
                              if p in self.listeners and p not in self.owners), None)
+                while port is None and self.can_scale_up():
+                    self.scale_up()
+                    port = next((p for p in self.active_ports()
+                                 if p in self.listeners and p not in self.owners), None)
                 if port is None:
                     raise Rejected("没有空闲端口，请等待或选择具体端口强制转发")
             if port not in self.listeners:
                 raise Rejected("端口 %s 被其他程序占用，无法转发或接管" % port)
             old = self.owners.get(port)
             if resume:
-                # 断网恢复只续接自己最后一次持有的端口，接管者即使已离开也不能抢回。
                 if self.previous.get(port) != (owner.name, resume):
                     raise Rejected("原转发已结束或已被接管，已停止自动重连")
             elif force:
@@ -265,6 +368,8 @@ class PortPool:
             self.owners[port] = owner
             self.previous[port] = (owner.name, owner.resume)
             self.record("强制转发" if force else "连接", owner, owner.hostname)
+            if self.usage_percent() >= self.threshold:
+                self.scale_up()
 
         if old:
             try:
@@ -275,7 +380,6 @@ class PortPool:
                 close_socket(old.control)
 
     def _detach(self, owner, reason, detail=""):
-        # Caller holds self.lock. Drop active and not-yet-paired streams before publishing a new owner.
         if self.owners.get(owner.port) is not owner:
             return
         del self.owners[owner.port]
@@ -289,6 +393,8 @@ class PortPool:
                 self._detach(owner, "断开" if manual else "连接中断")
                 if manual:
                     self.previous.pop(owner.port, None)
+                if len(self.owners) * 100 < self.capacity * self.scale_down_usage:
+                    self.idle_since = time.monotonic()
 
     def heartbeat(self, owner, data):
         serial = field(data, "device_serial", 512)
@@ -348,6 +454,12 @@ class PortPool:
                 if now - owner.seen > self.timeout:
                     self._detach(owner, "心跳超时")
                     close_socket(owner.control)
+            usage = self.usage_percent()
+            if self.capacity > self.minimum and usage < self.scale_down_usage:
+                if self.scale_down_after and now - self.idle_since >= self.scale_down_after:
+                    self.scale_down()
+            else:
+                self.idle_since = now
 
     def serve(self):
         retry = time.monotonic() + 3
@@ -495,14 +607,17 @@ class TeamServer(ThreadingMixIn, HTTPServer):
     request_queue_size = 128
     allow_reuse_address = os.name != "nt"
 
-    def __init__(self, token, port=DEFAULT_CONTROL, ports=DEFAULT_PORTS, timeout=HEARTBEAT_TIMEOUT):
+    def __init__(self, token, port=DEFAULT_CONTROL, ports=DEFAULT_PORTS, timeout=HEARTBEAT_TIMEOUT,
+                 initial_ports=DEFAULT_INITIAL_PORTS, scale_threshold=DEFAULT_SCALE_THRESHOLD,
+                 scale_step=DEFAULT_SCALE_STEP, scale_down_after=DEFAULT_SCALE_DOWN_AFTER):
         if not token or not all(32 < ord(c) < 127 for c in token) or len(token) > 256:
             raise ValueError("团队口令应为 1 到 256 个 ASCII 可见字符，不能包含空格")
         if (not ports or len(ports) != len(set(ports)) or 5037 in ports or port in ports
                 or not all(1 <= p <= 65535 for p in ports)):
             raise ValueError("端口列表必须非空，不能重复或使用 5037 和管理端口")
         self.token = token
-        self.pool = PortPool(ports, timeout)
+        self.pool = PortPool(ports, timeout, initial_ports, scale_threshold,
+                             scale_step, scale_down_after)
         super().__init__((LOOPBACK, port), TeamHandler)
         self.pool.start()
 
@@ -536,6 +651,14 @@ def main():
                         help="内部管理端口，默认 8000")
     parser.add_argument("--ports", default=",".join(str(p) for p in DEFAULT_PORTS),
                         help="ADB 端口列表，以逗号分隔，默认 5030-5040 跳过 5037")
+    parser.add_argument("--initial-capacity", dest="initial_ports", type=int, default=DEFAULT_INITIAL_PORTS,
+                        help="启动时监听的端口数量，默认 3")
+    parser.add_argument("--scale-threshold", type=int, default=DEFAULT_SCALE_THRESHOLD,
+                        help="扩容使用率阈值，默认 70")
+    parser.add_argument("--scale-step", type=int, default=DEFAULT_SCALE_STEP,
+                        help="扩容增量百分比，默认 50")
+    parser.add_argument("--scale-down-after", type=int, default=DEFAULT_SCALE_DOWN_AFTER,
+                        help="低使用率持续多少秒后缩容，0 表示关闭，默认 300")
     parser.add_argument("--token-file", type=Path, default=Path.home() / ".adb-team" / "token")
     parser.add_argument("--show-token", action="store_true", help="初始化或显示团队口令后退出")
     args = parser.parse_args()
@@ -548,11 +671,20 @@ def main():
         ports = tuple(int(p.strip()) for p in args.ports.split(","))
         if not 1 <= args.port <= 65535 or args.port == 5037:
             raise ValueError("管理端口无效")
-        server = TeamServer(token, args.port, ports)
+        if not 1 <= args.initial_ports <= len(ports):
+            raise ValueError("初始端口数量必须在 1 到候选端口总数之间")
+
+        server = TeamServer(token, args.port, ports, initial_ports=args.initial_ports,
+                            scale_threshold=args.scale_threshold,
+                            scale_step=args.scale_step,
+                            scale_down_after=args.scale_down_after)
     except (OSError, ValueError) as exc:
         parser.error("启动失败，请检查口令文件和端口配置：%s" % exc)
 
-    LOG.info("ADB Team 已启动  127.0.0.1:%s  |  %s", args.port, ports)
+    LOG.info("ADB Team 已启动  127.0.0.1:%s  | 候选端口 %s", args.port, ports)
+    LOG.info("端口池初始 %s/%s，扩容阈值 %s%%，扩容步长 %s%%，缩容等待 %s 秒",
+             server.pool.capacity, len(ports), server.pool.threshold,
+             server.pool.step, server.pool.scale_down_after)
     LOG.info("团队口令：%s", token)
     LOG.info("停止服务：Ctrl+C；后台停止：python3 team_service.py stop；状态：python3 team_service.py status")
     LOG.info("后台管理：python3 team_service.py start | status | stop | restart")

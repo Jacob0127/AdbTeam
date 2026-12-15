@@ -14,7 +14,7 @@ import unittest
 import paramiko
 
 from team_link import Link, login, NewHost, RequestError, exact, copy_bytes, devices
-from team_server import TeamServer, LOOPBACK, DEFAULT_PORTS, background, bind_port
+from team_server import TeamServer, LOOPBACK, DEFAULT_PORTS, PortPool, background, bind_port
 
 
 def new_ports(count):
@@ -219,7 +219,7 @@ class Integration(unittest.TestCase):
             links[0].attach("", port, resume=old["resume"])
         with self.assertRaises(RequestError):
             links[0].attach("", port, expected=old["lease_id"])
-        self.assertEqual(len(extra.status()["leases"]), 10)
+        self.assertEqual(len(extra.status()["leases"]), len(self.ports))
 
     def test_auth_resume_release(self):
         cfg = self.fixture.config("A", self.token)
@@ -238,7 +238,8 @@ class Integration(unittest.TestCase):
         wait_until(lambda: not self.server.pool.owners)
         link.attach("dev", port, resume=grant["resume"])
         link.release()
-        self.assertEqual(link.status()["pool"]["free"], 10)
+        status = link.status()
+        self.assertEqual(status["pool"]["free"], status["pool"]["total"])
         with self.assertRaises(RequestError):
             link.attach("dev", port, resume=grant["resume"])
 
@@ -256,7 +257,46 @@ class Integration(unittest.TestCase):
         self.server.pool.timeout = .4
         link.attach("test", self.ports[1])
         wait_until(lambda: not self.server.pool.owners)
-        self.assertEqual(link.status()["pool"]["free"], 10)
+        status = link.status()
+        self.assertEqual(status["pool"]["free"], status["pool"]["total"])
+
+    def test_dynamic_capacity(self):
+        first = bind_port(0)
+        managed = [first.getsockname()[1]]
+        first.close()
+        for _ in range(9):
+            sock = bind_port(0)
+            managed.append(sock.getsockname()[1])
+            sock.close()
+        pool = PortPool(managed, initial=3, threshold=70, step=50, scale_down_after=0)
+        pool.retry_busy_ports()
+        self.addCleanup(pool.close)
+        self.assertEqual(pool.capacity, 3)
+        self.assertEqual(len(pool.status()["pool"]["ports"]), 3)
+        pool.scale_up()
+        self.assertEqual(pool.capacity, 5)
+        pool.scale_up()
+        self.assertEqual(pool.capacity, 7)
+        pool.scale_up()
+        self.assertEqual(pool.capacity, 10)
+        self.assertFalse(pool.scale_up())
+
+
+        class Owner:
+            port = managed[0]
+            name = "dynamic"
+            streams = set()
+            control = None
+            lease = None
+            def view(self):
+                return {"port": self.port, "username": self.name}
+            def send(self, message):
+                pass
+        owner = Owner()
+        pool.owners[managed[0]] = owner
+        pool.scale_down()
+        self.assertIn(managed[0], pool.active_ports())
+        self.assertGreaterEqual(pool.capacity, 3)
 
     @unittest.skipUnless(os.getenv("TEAM_TEST_ADB") and shutil.which("adb"), "设置 TEAM_TEST_ADB=1 使用本机 ADB")
     def test_real_adb(self):
