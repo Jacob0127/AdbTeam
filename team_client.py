@@ -243,6 +243,7 @@ class MainWindow(QMainWindow):
         self.tray = None
         self.switching_to = None
         self.server_checks = []
+        self.server_row_widgets = []
         self.profile_edits = {}
         self.notified_to_tray = False
         self.device_set = None
@@ -396,17 +397,38 @@ class MainWindow(QMainWindow):
         return "%s  ·  %s" % (host, user)
 
     def clear_server_rows(self):
-        while self.server_rows.count() > 1:
-            item = self.server_rows.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
+        for widget in getattr(self, "server_row_widgets", []):
+            widget.setParent(None)
+            widget.deleteLater()
+        self.server_row_widgets = []
         self.server_checks = []
+
+    def style_server_rows(self):
+        active = int(self.cfg.get("active", 0))
+        for index, row in enumerate(self.server_row_widgets):
+            selected = index == active
+            row.setProperty("selected", selected)
+            row.style().unpolish(row)
+            row.style().polish(row)
+            dot = getattr(row, "server_dot", None)
+            if dot is not None:
+                dot.setText("●" if selected else "○")
+                dot.setProperty("selected", selected)
+                dot.style().unpolish(dot)
+                dot.style().polish(dot)
+            title = getattr(row, "server_title", None)
+            if title is not None:
+                title.setStyleSheet(
+                    "font-weight:600;font-size:13px;color:%s;" %
+                    ("#235dd9" if selected else "#263b59"))
 
     def row_clicked(self, event, index):
         if event.button() == Qt.MouseButton.LeftButton:
             self.select_profile(index)
-        QFrame.mousePressEvent(event)
+        event.accept()
+
+    def schedule_server_rows(self):
+        QTimer.singleShot(0, self.refresh_profiles)
 
     def refresh_profiles(self):
         self.clear_server_rows()
@@ -425,14 +447,17 @@ class MainWindow(QMainWindow):
             dot = label("●" if selected else "○", "serverDot")
             dot.setProperty("selected", selected)
             dot.setFixedWidth(17)
+            row.server_dot = dot
             layout.addWidget(dot)
 
             text = QVBoxLayout()
             text.setSpacing(0)
             name = label(self.profile_text(profile), "small")
-            name.setStyleSheet("font-weight:600;color:%s;font-size:13px;" %
-                               ("#235dd9" if selected else "#263b59"))
+            name.setStyleSheet(
+                "font-weight:600;font-size:13px;color:%s;" %
+                ("#235dd9" if selected else "#263b59"))
             name.setMaximumWidth(190)
+            row.server_title = name
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "small")
             sub.setStyleSheet("color:#8090a6;font-size:11px;")
@@ -456,6 +481,7 @@ class MainWindow(QMainWindow):
             minus.setToolTip("删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
+            self.server_row_widgets.append(row)
         self.server_summary.setText(
             "点击服务器行切换；复选框用于批量删除（共 %s 个）" %
             len(self.cfg["servers"]))
@@ -543,18 +569,17 @@ class MainWindow(QMainWindow):
         if not 0 <= index < len(self.cfg["servers"]):
             return
         if index == int(self.cfg.get("active", 0)) and not self.worker:
-            self.refresh_profiles()
             return
         self.cfg["active"] = index
         self.load_profile(self.cfg["servers"][index])
         save_config(self.cfg, CONFIG)
         self.check_devices()
+        self.style_server_rows()
         if self.worker:
             self.switching_to = index
             self.note("正在断开当前服务器并切换…")
             self.worker.stop.set()
             self.enter.setEnabled(False)
-        self.refresh_profiles()
 
     def new_profile(self):
         data = self.profile_dialog(default_profile(), "新增服务器连接")
@@ -563,7 +588,7 @@ class MainWindow(QMainWindow):
         self.cfg["servers"].append(data)
         self.cfg["active"] = len(self.cfg["servers"]) - 1
         save_config(self.cfg, CONFIG)
-        self.refresh_profiles()
+        self.schedule_server_rows()
         self.check_devices()
 
     def edit_profile(self, index):
@@ -577,7 +602,7 @@ class MainWindow(QMainWindow):
         if was_active:
             self.cfg["active"] = index
         save_config(self.cfg, CONFIG)
-        self.refresh_profiles()
+        self.schedule_server_rows()
 
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -590,7 +615,7 @@ class MainWindow(QMainWindow):
             self.cfg["servers"].append(default_profile())
         self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1)
         save_config(self.cfg, CONFIG)
-        self.refresh_profiles()
+        self.schedule_server_rows()
 
     def delete_selected_profiles(self):
         indexes = [i for i, check in enumerate(self.server_checks) if check.isChecked()]
@@ -605,7 +630,7 @@ class MainWindow(QMainWindow):
             self.cfg["servers"].append(default_profile())
         self.cfg["active"] = min(int(self.cfg.get("active", 0)), len(self.cfg["servers"]) - 1)
         save_config(self.cfg, CONFIG)
-        self.refresh_profiles()
+        self.schedule_server_rows()
 
     def setup_tray(self):
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -710,6 +735,7 @@ class MainWindow(QMainWindow):
         self.set_port(0)
         if self.switching_to is not None:
             self.switching_to = None
+            self.style_server_rows()
             QTimer.singleShot(100, self.toggle)
             return
         if self.closing:
