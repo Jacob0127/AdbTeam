@@ -74,7 +74,7 @@ def unprotect_secret(value):
 
 def default_profile():
     return {
-        "name": "新服务器", "host": "", "ssh_user": "", "ssh_port": 22,
+        "name": "", "host": "", "ssh_user": "", "ssh_port": 22,
         "api_port": 8000, "key": "", "adb": "adb", "fingerprint": "",
     }
 

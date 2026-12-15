@@ -456,12 +456,12 @@ class MainWindow(QMainWindow):
             name.setStyleSheet(
                 "font-weight:600;font-size:13px;color:%s;" %
                 ("#235dd9" if selected else "#263b59"))
-            name.setMaximumWidth(190)
+            name.setMaximumWidth(205)
             row.server_title = name
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "small")
             sub.setStyleSheet("color:#8090a6;font-size:11px;")
-            sub.setMaximumWidth(190)
+            sub.setMaximumWidth(205)
             text.addWidget(sub)
             layout.addLayout(text, 1)
 
@@ -471,13 +471,13 @@ class MainWindow(QMainWindow):
             layout.addWidget(check)
             self.server_checks.append(check)
 
-            gear = button("设置", lambda _, n=index: self.edit_profile(n), "text")
-            gear.setFixedSize(45, 28)
+            gear = button("⚙", lambda _, n=index: self.edit_profile(n), "text")
+            gear.setFixedSize(28, 28)
             gear.setToolTip("编辑服务器")
             layout.addWidget(gear)
 
             minus = button("−", lambda _, n=index: self.delete_profile(n), "text")
-            minus.setFixedSize(24, 28)
+            minus.setFixedSize(26, 28)
             minus.setToolTip("删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
@@ -490,19 +490,16 @@ class MainWindow(QMainWindow):
         profile = dict(profile or default_profile())
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.resize(440, 500)
+        dialog.resize(440, 520)
         outer = QVBoxLayout(dialog)
         form = QFormLayout()
         inputs = {}
-        save_checked = bool(
-            profile.get("password") or profile.get("token"))
-        save_box = QCheckBox("保存 SSH 密码和团队口令")
-        save_box.setChecked(save_checked)
+
         fields = (
+            ("host", "服务器IP", profile.get("host") or ""),
             ("name", "配置名称", profile.get("name") or ""),
-            ("host", "SSH 服务器", profile.get("host") or ""),
-            ("ssh_user", "SSH 账号", profile.get("ssh_user") or ""),
-            ("password", "SSH 密码", unprotect_secret(profile.get("password"))),
+            ("ssh_user", "用户名", profile.get("ssh_user") or ""),
+            ("password", "密码", unprotect_secret(profile.get("password"))),
             ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
@@ -512,15 +509,30 @@ class MainWindow(QMainWindow):
         for key, caption, value in fields:
             edit = QLineEdit(str(value))
             edit.setMinimumWidth(280)
+            if key == "name":
+                edit.setPlaceholderText("默认使用服务器IP")
             if key in ("password", "token"):
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             inputs[key] = edit
             form.addRow(caption, edit)
+
+        auto_host = {"value": ""}
+        def host_changed(text):
+            value = text.strip()
+            current = inputs["name"].text().strip()
+            if not current or current == auto_host["value"]:
+                inputs["name"].setText(value)
+                auto_host["value"] = value
+        inputs["host"].textEdited.connect(host_changed)
         outer.addLayout(form)
+
+        save_box = QCheckBox("保存密码和团队口令")
+        save_box.setChecked(bool(profile.get("password") or profile.get("token")))
         outer.addWidget(save_box)
-        hint = label("密码和团队口令只在勾选保存时写入本机配置。", "small")
+        hint = label("配置名称留空时自动使用服务器IP。密码和团队口令只在勾选保存时写入本机配置。", "small")
         hint.setWordWrap(True)
         outer.addWidget(hint)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
                                    QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -539,18 +551,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "服务器连接", "端口必须是 1 到 65535 的整数。")
             return None
         if not data["host"]:
-            QMessageBox.warning(self, "服务器连接", "SSH 服务器不能为空。")
+            QMessageBox.warning(self, "服务器连接", "服务器IP不能为空。")
             return None
         data["name"] = data["name"] or data["host"]
         data["save_password"] = save_box.isChecked()
-        self.options["save_password"] = save_box.isChecked()
-        self.remember.setChecked(save_box.isChecked())
         if save_box.isChecked():
             data["password"] = protect_secret(data["password"])
             data["token"] = protect_secret(data["token"])
         else:
             data.pop("password", None)
             data.pop("token", None)
+        self.options["save_password"] = save_box.isChecked()
+        self.remember.setChecked(save_box.isChecked())
         return data
 
     def load_profile(self, profile):
