@@ -13,7 +13,7 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QRadioButton, QScrollArea, QSystemTrayIcon,
+    QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from team_link import Link, NewHost, RequestError, devices, login
@@ -163,6 +163,10 @@ QTableWidget::item {border-bottom:1px solid #ecf0f6;padding:0px 4px;}
 QHeaderView::section {color:#63758b;background:#f2f5fa;font-size:13px;
     font-weight:600;border:none;padding:8px 4px;}
 QToolTip { background:#163055;color:white;padding:4px;border:none;}
+QFrame#serverRow{background:#f8faff;border:1px solid #e0e7f1;border-radius:7px;}
+QFrame#serverRow[selected="true"]{background:#eaf2ff;border:1px solid #77a4ef;}
+QLabel#serverDot{font-size:16px;color:#9aa9bd;}
+QLabel#serverDot[selected="true"]{color:#235dd9;}
 """
 
 
@@ -276,7 +280,7 @@ class MainWindow(QMainWindow):
         main.setSpacing(16)
         outer.addLayout(main, 1)
         left = card(main)
-        left.parentWidget().setFixedWidth(320)
+        left.parentWidget().setFixedWidth(380)
         left.addWidget(label("服务器连接", "title"))
 
         header = QHBoxLayout()
@@ -294,7 +298,7 @@ class MainWindow(QMainWindow):
         self.server_scroll.setWidgetResizable(True)
         self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.server_scroll.setMaximumHeight(230)
+        self.server_scroll.setMaximumHeight(260)
         self.server_scroll.setMinimumHeight(130)
         self.server_host = QWidget()
         self.server_rows = QVBoxLayout(self.server_host)
@@ -389,7 +393,7 @@ class MainWindow(QMainWindow):
     def profile_subtitle(self, profile):
         host = profile.get("host") or "未填写地址"
         user = profile.get("ssh_user") or "未填写账号"
-        return "%s  ·  SSH %s  ·  %s" % (host, profile.get("ssh_port", 22), user)
+        return "%s  ·  %s" % (host, user)
 
     def clear_server_rows(self):
         while self.server_rows.count() > 1:
@@ -399,45 +403,62 @@ class MainWindow(QMainWindow):
                 widget.deleteLater()
         self.server_checks = []
 
+    def row_clicked(self, event, index):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.select_profile(index)
+        QFrame.mousePressEvent(event)
+
     def refresh_profiles(self):
         self.clear_server_rows()
         active = int(self.cfg.get("active", 0))
         for index, profile in enumerate(self.cfg["servers"]):
+            selected = index == active
             row = QFrame()
             row.setObjectName("serverRow")
-            row.setStyleSheet(
-                "QFrame#serverRow{background:#f8faff;border:1px solid #dde5f0;"
-                "border-radius:7px;} QLabel{font-size:13px;}")
+            row.setProperty("selected", selected)
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.mousePressEvent = lambda event, n=index: self.row_clicked(event, n)
             layout = QHBoxLayout(row)
-            layout.setContentsMargins(8, 6, 6, 6)
+            layout.setContentsMargins(7, 5, 5, 5)
             layout.setSpacing(5)
-            radio = QRadioButton("使用")
-            radio.setChecked(index == active)
-            radio.setToolTip("使用此服务器")
-            radio.clicked.connect(lambda checked, n=index: self.select_profile(n) if checked else None)
-            layout.addWidget(radio)
+
+            dot = label("●" if selected else "○", "serverDot")
+            dot.setProperty("selected", selected)
+            dot.setFixedWidth(17)
+            layout.addWidget(dot)
+
             text = QVBoxLayout()
             text.setSpacing(0)
             name = label(self.profile_text(profile), "small")
-            name.setStyleSheet("font-weight:600;color:#263b59;")
+            name.setStyleSheet("font-weight:600;color:%s;font-size:13px;" %
+                               ("#235dd9" if selected else "#263b59"))
+            name.setMaximumWidth(190)
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "small")
-            sub.setStyleSheet("color:#7a8aa0;font-size:12px;")
+            sub.setStyleSheet("color:#8090a6;font-size:11px;")
+            sub.setMaximumWidth(190)
             text.addWidget(sub)
             layout.addLayout(text, 1)
+
             check = QCheckBox()
             check.setToolTip("仅勾选，不会切换或连接服务器")
+            check.setFixedWidth(20)
             layout.addWidget(check)
             self.server_checks.append(check)
+
             gear = button("设置", lambda _, n=index: self.edit_profile(n), "text")
-            gear.setToolTip("编辑服务器信息")
+            gear.setFixedSize(45, 28)
+            gear.setToolTip("编辑服务器")
             layout.addWidget(gear)
+
             minus = button("−", lambda _, n=index: self.delete_profile(n), "text")
-            minus.setToolTip("删除此服务器")
+            minus.setFixedSize(24, 28)
+            minus.setToolTip("删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
         self.server_summary.setText(
-            "共 %s 个服务器；选择“使用”切换，勾选后可批量删除" % len(self.cfg["servers"]))
+            "点击服务器行切换；复选框用于批量删除（共 %s 个）" %
+            len(self.cfg["servers"]))
 
     def profile_dialog(self, profile=None, title="服务器连接"):
         profile = dict(profile or default_profile())
