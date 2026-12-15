@@ -25,10 +25,6 @@ def read_pid():
     try:
         os.kill(pid, 0)
     except OSError:
-        try:
-            PID_FILE.unlink()
-        except OSError:
-            pass
         return None
     return pid
 
@@ -40,6 +36,21 @@ def command_line(pid):
     except OSError:
         return ""
 
+
+def team_token(args):
+    supplied = os.environ.get("ADB_TUNNEL_TOKEN", "").strip()
+    if supplied:
+        return supplied
+    token_file = Path.home() / ".adb-team" / "token"
+    for index, item in enumerate(args):
+        if item == "--token-file" and index + 1 < len(args):
+            token_file = Path(args[index + 1]).expanduser()
+        elif item.startswith("--token-file="):
+            token_file = Path(item.split("=", 1)[1]).expanduser()
+    try:
+        return token_file.read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
 
 def start(args):
     pid = read_pid()
@@ -64,7 +75,11 @@ def start(args):
             pass
         print("ADB Team failed to start; see %s" % LOG_FILE, file=sys.stderr)
         return 1
+    token = team_token(args)
+    print("Team token: %s" % token if token else "Team token: unable to read token file")
     print("ADB Team started (pid %s)" % process.pid)
+    print("View status: python3 team_service.py status")
+    print("Stop service: python3 team_service.py stop")
     print("Log: %s" % LOG_FILE)
     return 0
 

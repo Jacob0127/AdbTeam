@@ -237,6 +237,7 @@ class MainWindow(QMainWindow):
         self.cfg = load_config(CONFIG) if not offline else normalize_config({})
         self.options = self.cfg["options"]
         self.tray = None
+        self.switching_to = None
         self.notified_to_tray = False
         self.device_set = None
         self.build()
@@ -277,6 +278,9 @@ class MainWindow(QMainWindow):
         left.addWidget(label("服务器连接", "title"))
         self.profiles = QComboBox()
         self.profiles.currentIndexChanged.connect(self.select_profile)
+        self.profiles.setMaxVisibleItems(8)
+        self.profiles.setMinimumContentsLength(18)
+        self.profiles.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         left.addWidget(self.profiles)
         actions = QHBoxLayout()
         actions.addWidget(button("新增服务器", self.new_profile, "text"))
@@ -300,6 +304,7 @@ class MainWindow(QMainWindow):
             left.addWidget(edit)
         self.username = QLineEdit(current_username())
         self.username.setReadOnly(True)
+        self.username.setEnabled(False)
         left.addWidget(label("显示名（本机用户名）", "small"))
         left.addWidget(self.username)
         self.remember = QCheckBox("保存密码和团队口令")
@@ -408,15 +413,17 @@ class MainWindow(QMainWindow):
         self.refresh_profiles()
 
     def select_profile(self, index):
-        if not 0 <= index < len(self.cfg["servers"]) or self.worker:
-            if self.worker:
-                self.note("请先退出当前登录，再切换服务器", True)
-                self.refresh_profiles()
+        if not 0 <= index < len(self.cfg["servers"]):
             return
         self.cfg["active"] = index
         self.load_profile(self.cfg["servers"][index])
         save_config(self.cfg, CONFIG)
         self.check_devices()
+        if self.worker:
+            self.switching_to = index
+            self.note("正在断开当前服务器并切换…")
+            self.worker.stop.set()
+            self.enter.setEnabled(False)
 
     def new_profile(self):
         if self.worker:
@@ -536,6 +543,10 @@ class MainWindow(QMainWindow):
         for widget in [*self.edits.values(), self.advanced, self.profiles, self.remember]:
             widget.setEnabled(True)
         self.set_port(0)
+        if self.switching_to is not None:
+            self.switching_to = None
+            QTimer.singleShot(100, self.toggle)
+            return
         if self.closing:
             save_config(self.cfg, CONFIG)
             QApplication.instance().quit()

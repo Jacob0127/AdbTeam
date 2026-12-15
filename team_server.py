@@ -553,7 +553,9 @@ def main():
         parser.error("启动失败，请检查口令文件和端口配置：%s" % exc)
 
     LOG.info("ADB Team 已启动  127.0.0.1:%s  |  %s", args.port, ports)
-    LOG.info("通过 SSH 登录后使用。管理员可另运行 python3 team_server.py --show-token 查看团队口令")
+    LOG.info("团队口令：%s", token)
+    LOG.info("停止服务：Ctrl+C；后台停止：python3 team_service.py stop；状态：python3 team_service.py status")
+    LOG.info("后台管理：python3 team_service.py start | status | stop | restart")
     blocked = server.pool.status()["pool"]["occupied_by_other"]
     if blocked:
         LOG.warning("以下端口被外部程序占用，等待释放：%s", blocked)
