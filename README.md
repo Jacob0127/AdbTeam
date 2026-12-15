@@ -74,7 +74,7 @@ adb devices -l
 
 状态应为 `device`：
 
-```powershell```
+```powershell
 P03D205093812428       device product:... model:...
 ```
 
@@ -106,7 +106,7 @@ ssh $Server
 
 在服务器执行：
 
-```powershell```
+```powershell
 mkdir -p "$HOME/adb-team"
 cd "$HOME/adb-team"
 python3 -m zipfile -e /tmp/adb-team-server.zip .
@@ -117,7 +117,7 @@ python3 team_server.py
 
 首次运行会自动生成团队口令，默认保存在：
 
-```bash```
+```bash
 ~/.adb-team/token
 ```
 
@@ -149,13 +149,13 @@ adb version
 
 每个新开的服务器终端都需要恢复 `PATH`：
 
-```bash```
+```bash
 export PATH="$HOME/adb-team/platform-tools:$PATH"
 ```
 
 ### 4. 检查服务
 
-```bash```
+```bash
 python3 -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/health', timeout=3).read().decode())"
 
 ss -ltn | grep -E ':(8000|5030|5031|5032|5033|5034|5035|5036|5038|5039|5040)([[:space:]]|$)'
@@ -163,7 +163,7 @@ ss -ltn | grep -E ':(8000|5030|5031|5032|5033|5034|5035|5036|5038|5039|5040)([[:
 
 健康接口应包含：
 
-```bash```
+```bash
 {"ok":true,"service":"adb-team","protocol":2}
 ```
 
@@ -218,10 +218,22 @@ adb -H 127.0.0.1 -P 5030 devices -l
 
 在服务器终端执行该命令。看到 Windows 电脑上的设备序列号，说明转发链路已经建立。
 
-### 断开与重连
+### 托盘、设置与断开重连
 
+客户端支持保存多个服务器配置。首次填写后，下一次可在“服务器配置”下拉框直接切换。密码和团队口令只有勾选“保存密码和团队口令”后才会保存。
+
+设置中可以开启：
+
+- 开机自动启动
+- 启动时自动连接
+- 设备插拔通知
+- 无在线设备时停止转发
+- 无设备检查间隔（默认 60 秒）
+
+- 关闭主窗口后程序会留在系统托盘，转发不会停止。
+- 右键托盘图标可以选择“设置”或“退出 ADB Team”。
 - 点击“断开转发”会释放当前端口。
-- 关闭客户端或退出登录也会结束当前转发。
+- 退出登录会结束当前转发；托盘菜单“退出 ADB Team”才会结束整个客户端。
 - 短暂断网后，如果原端口没有被其他人接管，可以尝试重连。
 - 被其他人接管后，旧客户端不能自动抢回原端口。
 
@@ -229,13 +241,13 @@ adb -H 127.0.0.1 -P 5030 devices -l
 
 ### 查看设备
 
-```bash```
+```bash
 adb -H 127.0.0.1 -P 5030 devices -l
 ```
 
 ### 执行设备命令
 
-```bash```
+```bash
 adb -H 127.0.0.1 -P 5030 -s SERIAL \
   shell getprop ro.product.model
 
@@ -267,7 +279,7 @@ adb -H 127.0.0.1 -P 5030 -s SERIAL \
 
 服务器上分别执行：
 
-```bash```
+```bash
 adb -H 127.0.0.1 -P 5030 devices -l
 adb -H 127.0.0.1 -P 5031 devices -l
 ```
@@ -289,7 +301,7 @@ adb -H 127.0.0.1 -P 5031 devices -l
 
 端口冲突时，可以更换管理端口和 ADB 端口：
 
-```bash```
+```bash
 python3 team_server.py \
   --port 18080 \
   --ports 5030,5031,5032,5033,5034,5035,5036,5038,5039,5041
@@ -311,7 +323,7 @@ Windows 客户端中的管理端口也要同步改成 `18080`。
 
 `ai_adb.py` 适合服务器上的脚本或 AI 使用。它会在执行前查询租约，并确认目标显示名、端口和 ADB 通道。
 
-```bash```
+```bash
 export ADB_TUNNEL_TOKEN="$(cat "$HOME/.adb-team/token")"
 
 python3 ai_adb.py --list
@@ -332,40 +344,30 @@ python3 ai_adb.py --user 张三 -- \
 
 ## 长期运行
 
-验证完成后，可以使用 systemd 用户服务：
+服务端提供独立的后台管理脚本：
 
-```bash```
-mkdir -p ~/.config/systemd/user
+```bash
+python3 team_service.py start
+python3 team_service.py status
+python3 team_service.py stop
+python3 team_service.py restart
+```
 
-cat > ~/.config/systemd/user/adb-team.service <<'UNIT'
-[Unit]
-Description=ADB Team relay
-After=network.target
+日志写入同目录的 <code>server.log</code>，PID 写入 <code>server.pid</code>。停止脚本会核对进程命令行，避免误停其他程序。
 
-[Service]
-Type=simple
-WorkingDirectory=%h/adb-team
-ExecStart=/usr/bin/python3 %h/adb-team/team_server.py
-Restart=on-failure
-RestartSec=3
-UMask=0077
+自定义参数：
 
-[Install]
-WantedBy=default.target
-UNIT
+```bash
+python3 team_service.py start --port 8000 --ports 5030,5031,5032
+```
 
-systemctl --user daemon-reload
+如果希望登录后也常驻，可使用 systemd 用户服务。不要同时运行后台脚本和 systemd 实例。
+
+```bash
 systemctl --user enable --now adb-team
 systemctl --user status adb-team
-```
-
-查看日志：
-
-```text
 journalctl --user -u adb-team -n 100 --no-pager
 ```
-
-不要同时启动前台实例和 systemd 实例。账号需要在退出登录后继续运行时，请联系管理员开启 linger。
 
 ## 安全说明
 
@@ -419,7 +421,7 @@ ADB Team 面向受信任团队的内部网络，不提供服务器账号之间�
 
 ## 常见检查命令
 
-```powershell```
+```powershell
 # 健康状态
 curl -s http://127.0.0.1:8000/health
 
@@ -439,8 +441,10 @@ ss -ltn | grep -E ':(8000|5030|5031|5032|5033|5034|5035|5036|5038|5039|5040)'
 
 ### 项目结构
 
-```powershell```
+```powershell
 team_server.py         Linux 服务端
+team_service.py        Linux 服务后台管理脚本
+team_config.py         Windows 客户端配置与凭据管理
 team_client.py         PyQt6 Windows 客户端
 team_link.py           SSH、租约和数据通道通信层
 ai_adb.py              服务器端 ADB 命令助手
@@ -450,26 +454,26 @@ requirements-team.txt  Windows 依赖
 
 ### 安装 Windows 依赖
 
-```powershell```
+```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-team.txt
 ```
 
 ### 运行客户端
 
-```powershell```
+```powershell
 .\.venv\Scripts\python.exe team_client.py
 ```
 
 ### 运行测试
 
-```powershell```
+```powershell
 .\.venv\Scripts\python.exe test_team.py
 ```
 
 已有本机 ADB 时：
 
-```powershell```
+```powershell
 $env:TEAM_TEST_ADB = "1"
 .\.venv\Scripts\python.exe test_team.py
 Remove-Item Env:TEAM_TEST_ADB
@@ -486,7 +490,7 @@ Remove-Item Env:TEAM_TEST_ADB
 生成服务端压缩包：
 
 ```text
-.\.venv\Scripts\python.exe -m zipfile -c dist\adb-team-server.zip team_server.py ai_adb.py README.md
+.\.venv\Scripts\python.exe -m zipfile -c dist\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md
 ```
 
 ### 发布

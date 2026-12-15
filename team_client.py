@@ -11,11 +11,16 @@ import paramiko
 from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QPushButton, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 from team_link import Link, NewHost, RequestError, devices, login
+from team_config import (
+    DEFAULT_INTERVAL, current_username, default_profile, load_config, normalize_config,
+    protect_secret, save_config, set_startup, unprotect_secret,
+)
 
 
 ROOT = Path.home() / ".adb-team"
@@ -229,16 +234,20 @@ class MainWindow(QMainWindow):
         self.bridge.devices.connect(self.show_devices)
         self.bridge.host.connect(self.save_prompt)
         self.bridge.done.connect(self.finished)
-        try:
-            self.cfg = json.loads(CONFIG.read_text(encoding="utf8")) if not offline else {}
-        except (ValueError, OSError):
-            self.cfg = {}
+        self.cfg = load_config(CONFIG) if not offline else normalize_config({})
+        self.options = self.cfg["options"]
+        self.tray = None
+        self.notified_to_tray = False
+        self.device_set = None
         self.build()
         self.set_port(0)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_devices)
+        self.refresh_profiles()
+        self.load_profile(self.current_profile())
         if not offline:
-            self.timer.start(8000)
+            self.timer.start(int(self.options["device_interval"]) * 1000)
+            self.setup_tray()
             self.check_devices()
 
     def build(self):
@@ -264,24 +273,39 @@ class MainWindow(QMainWindow):
         main.setSpacing(16)
         outer.addLayout(main, 1)
         left = card(main)
-        left.parentWidget().setFixedWidth(284)
+        left.parentWidget().setFixedWidth(300)
         left.addWidget(label("服务器连接", "title"))
+        self.profiles = QComboBox()
+        self.profiles.currentIndexChanged.connect(self.select_profile)
+        left.addWidget(self.profiles)
+        actions = QHBoxLayout()
+        actions.addWidget(button("新增服务器", self.new_profile, "text"))
+        actions.addWidget(button("删除", self.delete_profile, "text"))
+        left.addLayout(actions)
         self.edits = {}
+        active = self.current_profile()
         for name, caption, hint, default in (
             ("host", "SSH 服务器", "主机名或 IP 地址", ""),
             ("ssh_user", "SSH 账号", "服务器登录用户名", ""),
             ("password", "SSH 密码", "使用密钥登录时留空", ""),
             ("token", "团队口令", "由服务端管理员提供", ""),
-            ("username", "我的显示名", "同事可见的姓名或工号", os.getenv("USERNAME", "")),
         ):
-            edit = QLineEdit(self.cfg.get(name, default))
+            value = active.get(name, default)
+            edit = QLineEdit(value)
             edit.setPlaceholderText(hint)
             if name in ("password", "token"):
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             self.edits[name] = edit
             left.addWidget(label(caption, "small"))
             left.addWidget(edit)
-        self.advanced = button("端口、密钥与 ADB 设置", self.settings, "text")
+        self.username = QLineEdit(current_username())
+        self.username.setReadOnly(True)
+        left.addWidget(label("显示名（本机用户名）", "small"))
+        left.addWidget(self.username)
+        self.remember = QCheckBox("保存密码和团队口令")
+        self.remember.setChecked(bool(self.options["save_password"]))
+        left.addWidget(self.remember)
+        self.advanced = button("端口、密钥、ADB 与后台设置", self.settings, "text")
         left.addWidget(self.advanced)
         self.enter = button("登录并查看端口", self.toggle, "primary")
         left.addWidget(self.enter)
@@ -338,36 +362,159 @@ class MainWindow(QMainWindow):
         line.addWidget(self.copy)
         line.addWidget(self.drop)
         command.addLayout(line)
-        self.notice = label("请填写 SSH 登录信息和团队口令。密码与口令仅在本次运行中使用。", "small")
+        self.notice = label("关闭窗口后会留在系统托盘；右键托盘图标可打开设置或退出。", "small")
         self.notice.setWordWrap(True)
         self.notice.setMaximumHeight(54)
         command.addWidget(self.notice)
 
+    def current_profile(self):
+        return self.cfg["servers"][int(self.cfg["active"])]
+
+    def profile_text(self, profile):
+        return profile.get("name") or profile.get("host") or "新服务器"
+
+    def refresh_profiles(self):
+        self.profiles.blockSignals(True)
+        self.profiles.clear()
+        for profile in self.cfg["servers"]:
+            self.profiles.addItem(self.profile_text(profile))
+        self.profiles.setCurrentIndex(int(self.cfg["active"]))
+        self.profiles.blockSignals(False)
+
+    def load_profile(self, profile):
+        for name, edit in self.edits.items():
+            value = profile.get(name, "")
+            if name in ("password", "token"):
+                value = unprotect_secret(value)
+            edit.setText(value or "")
+        self.username.setText(current_username())
+        self.remember.setChecked(bool(self.options.get("save_password")))
+
+    def form_profile(self):
+        profile = dict(self.current_profile())
+        for name, edit in self.edits.items():
+            profile[name] = edit.text() if name in ("password", "token") else edit.text().strip()
+        profile["name"] = profile.get("host") or profile.get("name") or "新服务器"
+        profile["name"] = profile.get("host") or profile.get("name") or "新服务器"
+        return profile
+
+    def save_profile(self, profile):
+        stored = dict(profile)
+        if not self.options.get("save_password"):
+            stored.pop("password", None)
+            stored.pop("token", None)
+        self.cfg["servers"][int(self.cfg["active"])] = stored
+        save_config(self.cfg, CONFIG)
+        self.refresh_profiles()
+
+    def select_profile(self, index):
+        if not 0 <= index < len(self.cfg["servers"]) or self.worker:
+            if self.worker:
+                self.note("请先退出当前登录，再切换服务器", True)
+                self.refresh_profiles()
+            return
+        self.cfg["active"] = index
+        self.load_profile(self.cfg["servers"][index])
+        save_config(self.cfg, CONFIG)
+        self.check_devices()
+
+    def new_profile(self):
+        if self.worker:
+            self.note("请先退出当前登录", True)
+            return
+        self.cfg["servers"].append(default_profile())
+        self.cfg["active"] = len(self.cfg["servers"]) - 1
+        self.refresh_profiles()
+        self.load_profile(self.current_profile())
+        self.edits["host"].setFocus()
+
+    def delete_profile(self):
+        if self.worker:
+            self.note("请先退出当前登录", True)
+            return
+        index = int(self.cfg["active"])
+        if not self.confirm("删除服务器配置", "删除当前服务器配置吗？"):
+            return
+        del self.cfg["servers"][index]
+        if not self.cfg["servers"]:
+            self.cfg["servers"].append(default_profile())
+        self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1)
+        save_config(self.cfg, CONFIG)
+        self.refresh_profiles()
+        self.load_profile(self.current_profile())
+
+    def setup_tray(self):
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip("ADB Team")
+            menu = QMenu()
+            menu.addAction("打开主窗口", self.show_window)
+            menu.addAction("设置", self.settings)
+            menu.addSeparator()
+            menu.addAction("退出 ADB Team", self.quit_app)
+            self.tray.setContextMenu(menu)
+            self.tray.activated.connect(self.tray_activated)
+            self.tray.show()
+
+    def tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def notify(self, title, text):
+        if self.tray and self.options.get("device_notifications"):
+            self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 4000)
+
+    def quit_app(self):
+        self.closing = True
+        if self.worker:
+            self.worker.stop.set()
+        save_config(self.cfg, CONFIG)
+        if self.tray:
+            self.tray.hide()
+        QApplication.instance().quit()
+
     def settings(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("高级设置")
+        dlg.setWindowTitle("ADB Team 设置")
         form = QFormLayout(dlg)
+        profile = self.current_profile()
         inputs = {}
-        for key, title, val in (("ssh_port", "SSH 端口", 22), ("api_port", "管理端口", 8000),
-                                ("key", "SSH 私钥路径", ""), ("adb", "ADB 路径", "adb")):
-            inputs[key] = QLineEdit(str(self.cfg.get(key, val)))
+        for key, title, val in (("ssh_port", "SSH 端口", 22), ("api_port", "管理端口", 8000), ("key", "私钥路径", ""), ("adb", "ADB 路径", "adb")):
+            inputs[key] = QLineEdit(str(profile.get(key, val)))
             inputs[key].setMinimumWidth(330)
             form.addRow(title, inputs[key])
+        interval = QLineEdit(str(self.options["device_interval"]))
+        form.addRow("无设备检查间隔（秒）", interval)
+        checks = {}
+        for key, title in (("start_with_windows", "开机自动启动"), ("auto_connect", "启动时自动连接"), ("device_notifications", "设备插拔通知"), ("stop_when_empty", "无设备时停止转发"), ("save_password", "保存密码和团队口令")):
+            checks[key] = QCheckBox(title)
+            checks[key].setChecked(bool(self.options.get(key)))
+            form.addRow(checks[key])
         group = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         group.accepted.connect(dlg.accept)
         group.rejected.connect(dlg.reject)
         form.addRow(group)
         if dlg.exec():
-            data = {k: v.text().strip() for k, v in inputs.items()}
             try:
-                for key in ("ssh_port", "api_port"):
-                    data[key] = int(data[key])
-                    if not 0 < data[key] < 65536:
-                        raise ValueError
+                values = {key: int(item.text()) for key, item in inputs.items() if key in ("ssh_port", "api_port")}
+                values.update({key: item.text().strip() for key, item in inputs.items() if key in ("key", "adb")})
+                values["device_interval"] = max(5, int(interval.text()))
             except ValueError:
-                self.note("端口必须在 1 到 65535 之间", True)
+                self.note("请输入有效端口和检查间隔", True)
                 return
-            self.cfg.update(data)
+            profile.update({key: values[key] for key in ("ssh_port", "api_port", "key", "adb")})
+            for key in checks:
+                self.options[key] = checks[key].isChecked()
+            self.options["device_interval"] = values["device_interval"]
+            self.remember.setChecked(bool(self.options["save_password"]))
+            set_startup(bool(self.options["start_with_windows"]))
+            save_config(self.cfg, CONFIG)
+            self.timer.setInterval(self.options["device_interval"] * 1000)
             self.check_devices()
 
     def note(self, msg, error=False):
@@ -386,17 +533,21 @@ class MainWindow(QMainWindow):
         self.enter.setEnabled(True)
         self.state.setText("●   未登录")
         self.summary.setText("登录后自动刷新")
-        for widget in [*self.edits.values(), self.advanced]:
+        for widget in [*self.edits.values(), self.advanced, self.profiles, self.remember]:
             widget.setEnabled(True)
         self.set_port(0)
         if self.closing:
-            self.close()
+            save_config(self.cfg, CONFIG)
+            QApplication.instance().quit()
         elif self.new_key:
             key, self.new_key = self.new_key, ""
             msg = ("首次连接 %s，请与管理员核对 SSH 主机指纹。\n\n%s\n\n确认信任并继续登录？"
                    % (self.endpoint, key))
             if self.confirm("确认服务器身份", msg):
-                self.cfg.setdefault("keys", {})[self.endpoint] = key
+                self.cfg["keys"][self.endpoint] = key
+                profile = self.current_profile()
+                profile["fingerprint"] = key
+                self.save_profile(profile)
                 self.toggle()
             else:
                 self.note("已取消登录")
@@ -422,18 +573,26 @@ class MainWindow(QMainWindow):
             self.render()
             self.note("已请求退出登录")
             return
-        cfg = dict(ssh_port=22, api_port=8000, adb="adb")
-        cfg.update(self.cfg)
-        for name, edit in self.edits.items():
-            cfg[name] = edit.text() if name == "password" else edit.text().strip()
-        if not all(cfg[k] for k in ["host", "ssh_user", "username", "token"]):
-            self.note("请填写服务器、SSH 账号、团队口令和显示名", True)
+        profile = self.form_profile()
+        cfg = dict(profile)
+        cfg["username"] = current_username()
+        if not all(cfg.get(key) for key in ("host", "ssh_user", "token")):
+            self.note("请填写服务器、SSH 账号和团队口令", True)
             return
+        if not cfg.get("password") and not cfg.get("key"):
+            self.note("请填写 SSH 密码或私钥路径", True)
+            return
+        self.options["save_password"] = self.remember.isChecked()
+        if self.options["save_password"]:
+            profile["password"] = protect_secret(cfg.get("password", ""))
+            profile["token"] = protect_secret(cfg.get("token", ""))
+        else:
+            profile.pop("password", None)
+            profile.pop("token", None)
+        self.save_profile(profile)
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
-        cfg["fingerprint"] = cfg.get("keys", {}).get(self.endpoint)
-        self.cfg = {k: cfg[k] for k in ("host", "ssh_user", "username", "api_port",
-                                        "ssh_port", "key", "keys", "adb") if k in cfg}
-        for widget in [*self.edits.values(), self.advanced]:
+        cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
+        for widget in [*self.edits.values(), self.advanced, self.profiles, self.remember]:
             widget.setEnabled(False)
         self.enter.setText("取消登录")
         self.state.setText("●   登录中")
@@ -445,7 +604,7 @@ class MainWindow(QMainWindow):
         if self.fetching:
             return
         self.fetching = True
-        path = self.cfg.get("adb", "adb")
+        path = self.current_profile().get("adb", "adb")
         def run():
             try:
                 ready, error = devices(path)
@@ -465,16 +624,17 @@ class MainWindow(QMainWindow):
     def show_status(self, data):
         if not self.worker or self.worker.stop.is_set():
             return
+        cfg_host = self.current_profile().get("host", "")
         if not self.auth:
             self.auth = True
             self.enter.setText("退出登录")
             try:
                 ROOT.mkdir(exist_ok=True, parents=True)
-                CONFIG.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf8")
+                save_config(self.cfg, CONFIG)
             except OSError:
-                self.note("无法保存非敏感连接设置", True)
+                self.note("无法保存连接设置", True)
         self.snapshot = data
-        self.state.setText("●   已登录   /   " + self.cfg["host"])
+        self.state.setText("●   已登录   /   " + cfg_host)
         pool = data["pool"]
         self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
                              (pool["total"], pool["free"], pool["used"]))
@@ -567,19 +727,22 @@ class MainWindow(QMainWindow):
         self.send("release")
 
     def closeEvent(self, event):
-        if self.worker:
-            self.closing = True
-            self.worker.stop.set()
-            self.hide()
-            event.ignore()
-            QTimer.singleShot(3000, QApplication.instance().quit)
-        else:
+        if getattr(self, "closing", False):
             event.accept()
+            return
+        save_config(self.cfg, CONFIG)
+        self.hide()
+        event.ignore()
+        if self.tray and not self.notified_to_tray:
+            self.tray.showMessage("ADB Team 已留在后台", "转发会继续运行。右键托盘图标可打开设置或退出。",
+                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.notified_to_tray = True
 
 
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
     if "--self-test" in sys.argv:
         win = MainWindow(offline=True)
         win.show()
@@ -588,13 +751,16 @@ def main():
     ROOT.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(ROOT / "client.lock"))
     if not lock.tryLock(150):
-        QMessageBox.information(None, "ADB Team", "当前用户已启动客户端。")
+        QMessageBox.information(None, "ADB Team", "当前用户已启动客户端，请从系统托盘打开。")
         return 1
     win = MainWindow()
-    win.show()
+    if "--background" not in sys.argv:
+        win.show()
+    if win.options.get("start_with_windows"):
+        set_startup(True)
+    if win.options.get("auto_connect"):
+        QTimer.singleShot(600, win.toggle)
     return app.exec()
-
 
 if __name__ == "__main__":
     sys.exit(main())
-
