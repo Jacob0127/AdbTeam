@@ -318,8 +318,8 @@ class MainWindow(QMainWindow):
         left.addWidget(label("显示名（本机用户名，不可修改）", "small"))
         left.addWidget(self.username)
 
-        self.remember = QCheckBox("保存密码和团队口令")
-        self.remember.setChecked(bool(self.options["save_password"]))
+        self.remember = QCheckBox("每个服务器可单独保存凭据")
+        self.remember.setEnabled(False)
         left.addWidget(self.remember)
         self.advanced = button("后台与连接设置", self.settings, "text")
         left.addWidget(self.advanced)
@@ -527,7 +527,7 @@ class MainWindow(QMainWindow):
         outer.addLayout(form)
 
         save_box = QCheckBox("保存密码和团队口令")
-        save_box.setChecked(bool(profile.get("password") or profile.get("token")))
+        save_box.setChecked(bool(profile.get("save_credentials", False)))
         outer.addWidget(save_box)
         hint = label("配置名称留空时自动使用服务器IP。密码和团队口令只在勾选保存时写入本机配置。", "small")
         hint.setWordWrap(True)
@@ -554,20 +554,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "服务器连接", "服务器IP不能为空。")
             return None
         data["name"] = data["name"] or data["host"]
-        data["save_password"] = save_box.isChecked()
+        data["save_credentials"] = save_box.isChecked()
         if save_box.isChecked():
             data["password"] = protect_secret(data["password"])
             data["token"] = protect_secret(data["token"])
         else:
             data.pop("password", None)
             data.pop("token", None)
-        self.options["save_password"] = save_box.isChecked()
-        self.remember.setChecked(save_box.isChecked())
         return data
 
     def load_profile(self, profile):
         self.username.setText(current_username())
-        self.remember.setChecked(bool(self.options.get("save_password")))
+        self.remember.setChecked(bool(self.current_profile().get("save_credentials", False)))
 
     def form_profile(self):
         return dict(self.current_profile())
@@ -691,7 +689,6 @@ class MainWindow(QMainWindow):
             ("auto_connect", "启动时自动连接"),
             ("device_notifications", "设备插拔通知"),
             ("stop_when_empty", "无在线设备时停止转发"),
-            ("save_password", "保存密码和团队口令"),
         ):
             box = QCheckBox(text)
             box.setChecked(bool(self.options.get(key)))
@@ -712,15 +709,6 @@ class MainWindow(QMainWindow):
         for key, box in checks.items():
             self.options[key] = box.isChecked()
         self.options["device_interval"] = new_interval
-        self.remember.setChecked(bool(self.options["save_password"]))
-        if self.options["save_password"]:
-            for profile in self.cfg["servers"]:
-                profile["password"] = protect_secret(profile.get("password", ""))
-                profile["token"] = protect_secret(profile.get("token", ""))
-        else:
-            for profile in self.cfg["servers"]:
-                profile.pop("password", None)
-                profile.pop("token", None)
         if not set_startup(bool(self.options["start_with_windows"])):
             QMessageBox.warning(self, "设置", "无法更新 Windows 开机自启设置。")
         save_config(self.cfg, CONFIG)
@@ -804,7 +792,7 @@ class MainWindow(QMainWindow):
             cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
-        self.remember.setChecked(bool(self.options.get("save_password")))
+        self.remember.setChecked(bool(self.current_profile().get("save_credentials", False)))
         for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(False)
         self.enter.setText("取消登录")

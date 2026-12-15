@@ -76,6 +76,7 @@ def default_profile():
     return {
         "name": "", "host": "", "ssh_user": "", "ssh_port": 22,
         "api_port": 8000, "key": "", "adb": "adb", "fingerprint": "",
+        "save_credentials": False,
     }
 
 
