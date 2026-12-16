@@ -272,15 +272,13 @@ def read_line(sock, limit=8192):
     raise OSError("服务器响应过长")
 
 
-def request(open_channel, token, path, payload=None):
-    if not token or not all(32 < ord(c) < 127 for c in token):
-        raise RequestError("请输入团队口令，不能包含空格或中文")
+def request(open_channel, path, payload=None):
     channel = open_channel()
     try:
         channel.settimeout(10)
         method = "GET" if payload is None else "CONNECT"
-        header = ("%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nX-API-Token: %s\r\n\r\n"
-                  % (method, path, token)).encode("ascii")
+        header = ("%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                  % (method, path)).encode("ascii")
         channel.sendall(header + (b"" if payload is None else encode(payload)))
         status = read_line(channel).split()
         if len(status) < 2 or not status[0].startswith(b"HTTP/"):
@@ -301,7 +299,7 @@ def request(open_channel, token, path, payload=None):
         if code != 200:
             raise RequestError(result.get("detail") or "管理请求失败 %s" % code)
         channel.close()
-        if result.get("protocol") != 2:
+        if result.get("protocol") != 3:
             raise RequestError("服务端版本不兼容，请运行 team_server.py")
         return result
     except Exception:
@@ -348,7 +346,7 @@ class Link:
             raise RequestError("无法通过 SSH 连接服务，请检查 team_server.py、管理端口和 SSH 转发权限：%s" % exc)
 
     def status(self):
-        return request(self.open_channel, self.cfg["token"], "/status")
+        return request(self.open_channel, "/status")
 
     def attach(self, serial, port=None, expected="", resume=""):
         if self.control is not None:
@@ -356,7 +354,7 @@ class Link:
         data = dict(username=self.cfg["username"], hostname=socket.gethostname()[:64],
                     device_serial=serial, port=port, expected_lease_id=expected,
                     force=bool(expected), resume=resume)
-        channel = request(self.open_channel, self.cfg["token"], "/v2/control", data)
+        channel = request(self.open_channel, "/v2/control", data)
         try:
             grant = json.loads(read_line(channel))
             if grant["type"] != "attached":
@@ -371,7 +369,7 @@ class Link:
 
     def forward(self, ticket, report):
         try:
-            with request(self.open_channel, self.cfg["token"], "/v2/stream", {"ticket": ticket}) as channel:
+            with request(self.open_channel, "/v2/stream", {"ticket": ticket}) as channel:
                 with socket.create_connection(("127.0.0.1", self.adb_port), 4) as local:
                     local.settimeout(None)
                     local.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

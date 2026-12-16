@@ -112,11 +112,9 @@ def probe_adb_server(port, timeout):
             pass
 
 
-def fetch_status(server, token, timeout):
+def fetch_status(server, timeout):
     url = server.rstrip("/") + "/status"
     req = Request(url)
-    if token:
-        req.add_header("X-API-Token", token)
     try:
         response = urlopen(req, timeout=timeout)
         raw = response.read().decode("utf-8")
@@ -288,8 +286,6 @@ def build_parser():
     )
     parser.add_argument("--server", default=os.getenv("ADB_TUNNEL_SERVER", "http://127.0.0.1:8000"),
                         help="服务端地址，默认 http://127.0.0.1:8000")
-    parser.add_argument("--token", default=os.getenv("ADB_TUNNEL_TOKEN", ""),
-                        help="服务端 API Token")
     parser.add_argument("--user", default="", help="用户标识（多人共用账号时必填）")
     parser.add_argument("--port", type=int, default=None, help="显式指定端口，跳过身份匹配")
     parser.add_argument("--adb", default="adb", help="adb 可执行文件路径，默认 adb")
@@ -317,7 +313,7 @@ def main(argv=None):
     adb_argv = adb_argv + extra
 
     try:
-        status = fetch_status(args.server, args.token, args.timeout)
+        status = fetch_status(args.server, args.timeout)
 
         if args.list:
             print_leases(status)
@@ -346,8 +342,8 @@ def main(argv=None):
         check_version(status, args)
 
         cmd = [args.adb, "-H", "127.0.0.1", "-P", str(port)] + adb_argv
-        if status.get("protocol") == 2:
-            current = pick_lease(fetch_status(args.server, args.token, args.timeout), args)
+        if status.get("protocol") == 3:
+            current = pick_lease(fetch_status(args.server, args.timeout), args)
             if current.get("lease_id") != lease.get("lease_id"):
                 raise TunnelError("检查期间端口已发生切换，已取消执行")
         print("[ai_adb] 隧道 %s -> %s（adb 协议版本 %s，用户 %s，设备 %s）" % (

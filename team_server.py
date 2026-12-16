@@ -303,7 +303,7 @@ class PortPool:
                     state = "free"
                 ports.append({"port": port, "state": state})
             return {
-                "ok": True, "protocol": 2, "server_time": time.time(),
+                "ok": True, "protocol": 3, "server_time": time.time(),
                 "heartbeat_timeout": self.timeout,
                 "expected_adb_version": os.getenv("ADB_TUNNEL_ADB_VERSION", ""),
                 "pool": {"ports": ports, "start": active[0], "end": active[-1],
@@ -492,7 +492,7 @@ class PortPool:
 class TeamHandler(BaseHTTPRequestHandler):
     """短请求读取状态。CONNECT 之后同一个套接字承担控制消息或一条原始 ADB 流。"""
     protocol_version = "HTTP/1.1"
-    server_version = "ADBTeam/2"
+    server_version = "ADBTeam/3"
     timeout = 10
 
     def log_message(self, fmt, *args):
@@ -509,19 +509,10 @@ class TeamHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def authenticated(self):
-        token = self.headers.get("X-API-Token", "")
-        if not secrets.compare_digest(token.encode(), self.server.token.encode()):
-            self.reply(401, {"detail": "团队口令错误，请核对服务器上的口令"})
-            return False
-        return True
-
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/health":
-            self.reply(200, {"ok": True, "service": "adb-team", "protocol": 2})
-            return
-        if not self.authenticated():
+            self.reply(200, {"ok": True, "service": "adb-team", "protocol": 3})
             return
         pool = self.server.pool
         if path == "/status":
@@ -545,8 +536,6 @@ class TeamHandler(BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         self.close_connection = True
-        if not self.authenticated():
-            return
         self.switched = False
         try:
             data = read_message(self.rfile)
@@ -610,18 +599,15 @@ class TeamServer(ThreadingMixIn, HTTPServer):
     request_queue_size = 128
     allow_reuse_address = os.name != "nt"
 
-    def __init__(self, token, port=DEFAULT_CONTROL, ports=DEFAULT_PORTS, timeout=HEARTBEAT_TIMEOUT,
+    def __init__(self, port=DEFAULT_CONTROL, ports=DEFAULT_PORTS, timeout=HEARTBEAT_TIMEOUT,
                  initial_ports=DEFAULT_INITIAL_PORTS, scale_threshold=DEFAULT_SCALE_THRESHOLD,
                  scale_step=DEFAULT_SCALE_STEP, scale_down_after=DEFAULT_SCALE_DOWN_AFTER,
                  auto_stop_after=DEFAULT_AUTO_STOP_AFTER):
-        if not token or not all(32 < ord(c) < 127 for c in token) or len(token) > 256:
-            raise ValueError("团队口令应为 1 到 256 个 ASCII 可见字符，不能包含空格")
         if (not ports or len(ports) != len(set(ports)) or 5037 in ports or port in ports
                 or not all(1 <= p <= 65535 for p in ports)):
             raise ValueError("端口列表必须非空，不能重复或使用 5037 和管理端口")
         if auto_stop_after < 0:
             raise ValueError("自动关闭间隔不能为负数")
-        self.token = token
         self.auto_stop_after = int(auto_stop_after)
         self.auto_stop_event = threading.Event()
         self.auto_stopped = threading.Event()
@@ -661,20 +647,6 @@ class TeamServer(ThreadingMixIn, HTTPServer):
             LOG.exception("处理本机通道时出错")
 
 
-def load_token(path):
-    supplied = os.environ.get("ADB_TUNNEL_TOKEN", "").strip()
-    if supplied:
-        return supplied
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        with os.fdopen(os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
-                       "w", encoding="ascii") as out:
-            out.write(secrets.token_urlsafe(24) + "\n")
-    except FileExistsError:
-        pass
-    return path.read_text(encoding="ascii").strip()
-
-
 def main():
     parser = argparse.ArgumentParser(description="ADB Team 服务端，只绑定 127.0.0.1")
     parser.add_argument("--port", type=int, default=int(os.getenv("ADB_TUNNEL_PORT", DEFAULT_CONTROL)),
@@ -691,15 +663,9 @@ def main():
                         help="低使用率持续多少秒后缩容，0 表示关闭，默认 300")
     parser.add_argument("--auto-stop-after", type=int, default=DEFAULT_AUTO_STOP_AFTER,
                         help="每隔多少秒检查一次；全部端口空闲时自动停止，0 表示关闭，默认 7200")
-    parser.add_argument("--token-file", type=Path, default=Path.home() / ".adb-team" / "token")
-    parser.add_argument("--show-token", action="store_true", help="初始化或显示团队口令后退出")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s")
     try:
-        token = load_token(args.token_file)
-        if args.show_token:
-            print(token)
-            return
         try:
             ports = tuple(int(p.strip()) for p in args.ports.split(","))
         except ValueError:
@@ -717,19 +683,18 @@ def main():
         if args.auto_stop_after < 0:
             raise ValueError("自动关闭间隔不能为负数")
 
-        server = TeamServer(token, args.port, ports, initial_ports=args.initial_ports,
+        server = TeamServer(args.port, ports, initial_ports=args.initial_ports,
                             scale_threshold=args.scale_threshold,
                             scale_step=args.scale_step,
                             scale_down_after=args.scale_down_after,
                             auto_stop_after=args.auto_stop_after)
     except (OSError, ValueError) as exc:
-        parser.error("启动失败，请检查口令文件和端口配置：%s" % exc)
+        parser.error("启动失败，请检查端口配置：%s" % exc)
 
     LOG.info("ADB Team 已启动  127.0.0.1:%s  | 候选端口 %s", args.port, ports)
     LOG.info("端口池初始 %s/%s，扩容阈值 %s%%，扩容步长 %s%%，缩容等待 %s 秒",
              server.pool.capacity, len(ports), server.pool.threshold,
              server.pool.step, server.pool.scale_down_after)
-    LOG.info("团队口令：%s", token)
     LOG.info("停止服务：Ctrl+C；后台停止：python3 team_service.py stop；状态：python3 team_service.py status")
     LOG.info("后台管理：python3 team_service.py start | status | stop | restart")
     if server.auto_stop_after:

@@ -51,8 +51,6 @@ def service_config(profile):
     cfg["username"] = current_username()
     if cfg.get("password", "").startswith("dpapi:"):
         cfg["password"] = unprotect_secret(cfg["password"])
-    if cfg.get("token", "").startswith("dpapi:"):
-        cfg["token"] = unprotect_secret(cfg["token"])
     return cfg
 
 
@@ -77,7 +75,7 @@ def service_snapshot(profile):
             data = link.status()
         except RequestError as exc:
             data = None
-            http_error = "团队口令不正确" if "口令" in str(exc) else str(exc)
+            http_error = str(exc)
         else:
             http_error = ""
         process = remote
@@ -465,7 +463,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(26, 22, 26, 20)
         outer.setSpacing(14)
         outer.addWidget(label(title, "dialogTitle"))
-        subtitle = label("管理端需要 SSH 凭据和团队口令；配置只保存在管理员本机。",
+        subtitle = label("管理端只需要服务器 SSH 凭据；配置只保存在管理员本机。",
                          "dialogText")
         subtitle.setWordWrap(True)
         outer.addWidget(subtitle)
@@ -483,7 +481,6 @@ class MainWindow(QMainWindow):
             ("name", "配置名称", profile.get("name") or ""),
             ("ssh_user", "用户名", profile.get("ssh_user") or ""),
             ("password", "密码", unprotect_secret(profile.get("password"))),
-            ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
             ("service_dir", "服务目录（可选）", profile.get("service_dir") or ""),
@@ -496,15 +493,15 @@ class MainWindow(QMainWindow):
                 edit.setPlaceholderText("默认使用服务器 IP")
             if key == "service_dir":
                 edit.setPlaceholderText("留空自动发现 team_service.py")
-            if key in ("password", "token"):
+            if key == "password":
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             inputs[key] = edit
             form.addRow(caption, edit)
         card_layout.addLayout(form)
-        save_box = QCheckBox("保存密码和团队口令")
+        save_box = QCheckBox("保存 SSH 密码")
         save_box.setChecked(bool(profile.get("save_credentials", False)))
         card_layout.addWidget(save_box)
-        card_layout.addWidget(label("密码和团队口令只在勾选保存时写入本机配置。",
+        card_layout.addWidget(label("SSH 密码只在勾选保存时写入本机配置。",
                                     "dialogText"))
         outer.addWidget(card)
         auto_host = {"value": ""}
@@ -534,7 +531,6 @@ class MainWindow(QMainWindow):
         data["save_credentials"] = save_box.isChecked()
         if save_box.isChecked():
             data["password"] = protect_secret(data["password"])
-            data["token"] = protect_secret(data["token"])
         return data
 
     def add_profile(self):
@@ -728,8 +724,6 @@ class MainWindow(QMainWindow):
                                  "free": 0, "used": 0, "log": ""}
                     except Exception as exc:
                         detail = str(exc)
-                        if "口令" in detail:
-                            detail = "团队口令不正确"
                         state = {"state": "异常", "detail": detail, "pid": "",
                                  "ports": 0, "free": 0, "used": 0, "log": "",
                                  "operation": str(getattr(exc, "output", "") or

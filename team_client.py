@@ -530,7 +530,6 @@ class MainWindow(QMainWindow):
         self.switching_to = None
         self.pending_login = False
         self.pending_password = ""
-        self.pending_token = ""
         self.login_request = LoginRequest()
         self.server_checks = []
         self.server_row_widgets = []
@@ -879,7 +878,6 @@ class MainWindow(QMainWindow):
             ("name", "配置名称", profile.get("name") or ""),
             ("ssh_user", "用户名", profile.get("ssh_user") or ""),
             ("password", "密码", unprotect_secret(profile.get("password"))),
-            ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
             ("key", "SSH 私钥路径", profile.get("key") or ""),
@@ -890,15 +888,15 @@ class MainWindow(QMainWindow):
             edit.setMinimumWidth(300)
             if key == "name":
                 edit.setPlaceholderText("默认使用服务器 IP")
-            if key in ("password", "token"):
+            if key == "password":
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             inputs[key] = edit
             form.addRow(caption, edit)
         card_layout.addLayout(form)
-        save_box = QCheckBox("保存密码和团队口令")
+        save_box = QCheckBox("保存 SSH 密码")
         save_box.setChecked(bool(profile.get("save_credentials", False)))
         card_layout.addWidget(save_box)
-        hint = label("密码和团队口令只在勾选保存时写入本机配置。", "dialogText")
+        hint = label("SSH 密码只在勾选保存时写入本机配置。", "dialogText")
         card_layout.addWidget(hint)
         outer.addWidget(card)
         auto_host = {"value": ""}
@@ -916,7 +914,7 @@ class MainWindow(QMainWindow):
         outer.addLayout(footer)
         if dialog.exec() != 1:
             return None
-        data = {key: edit.text() if key in ("password", "token") else edit.text().strip()
+        data = {key: edit.text() if key == "password" else edit.text().strip()
                 for key, edit in inputs.items()}
         try:
             data = validate_profile(data)
@@ -927,12 +925,10 @@ class MainWindow(QMainWindow):
         data["save_credentials"] = save_box.isChecked()
         if save_box.isChecked():
             data["password"] = protect_secret(data["password"])
-            data["token"] = protect_secret(data["token"])
         else:
             # Keep them in memory for the login that follows the dialog. The
             # save flag ensures save_config strips them from disk.
             data["password"] = str(data.get("password", ""))
-            data["token"] = str(data.get("token", ""))
         return data
 
     def load_profile(self, profile):
@@ -953,7 +949,6 @@ class MainWindow(QMainWindow):
         if profile.get("save_credentials"):
             return
         profile.pop("password", None)
-        profile.pop("token", None)
 
     def select_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -1241,23 +1236,22 @@ class MainWindow(QMainWindow):
                 profile = self.current_profile()
                 profile["fingerprint"] = key
                 profile["password"] = self.pending_password
-                profile["token"] = self.pending_token
                 self.save_profile(profile)
                 self.login_request.resume_after_host_confirmation = True
                 self.toggle()
             else:
                 self.clear_transient_credentials(int(self.cfg.get("active", -1)))
                 save_config(self.cfg, CONFIG)
-                self.note("已取消登录，未保存的密码和团队口令已清空")
+                self.note("已取消登录，未保存的 SSH 密码已清空")
             return
         # Any failed attempt or manual logout ends the in-memory credential
         # lifetime unless the user chose to save it.
         self.clear_transient_credentials(int(self.cfg.get("active", -1)))
         save_config(self.cfg, CONFIG)
         if self.login_succeeded:
-            self.note("已退出登录，未保存的密码和团队口令已清空")
+            self.note("已退出登录，未保存的 SSH 密码已清空")
         else:
-            self.note("登录失败，未保存的密码和团队口令已清空", True)
+            self.note("登录失败，未保存的 SSH 密码已清空", True)
         self.login_succeeded = False
         self.login_request = LoginRequest()
 
@@ -1293,14 +1287,14 @@ class MainWindow(QMainWindow):
         outer.setSpacing(12)
         outer.addWidget(label("保存登录凭据", "dialogTitle"))
         host = profile.get("host") or "当前服务器"
-        text = label("是否在这台电脑上保存服务器“%s”的密码和团队口令？" % host, "dialogText")
+        text = label("是否在这台电脑上保存服务器“%s”的 SSH 密码？" % host, "dialogText")
         text.setWordWrap(True)
         outer.addWidget(text)
         card = QFrame()
         card.setObjectName("dialogCard")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(14, 12, 14, 12)
-        save_box = QCheckBox("保存密码和团队口令")
+        save_box = QCheckBox("保存 SSH 密码")
         save_box.setChecked(bool(profile.get("save_credentials", False)))
         card_layout.addWidget(save_box)
         hint = label("不保存时，本次登录仍可正常进行，但下次需要重新输入。", "dialogText")
@@ -1337,7 +1331,7 @@ class MainWindow(QMainWindow):
             return
         index = int(self.cfg.get("active", -1))
         profile = dict(self.current_profile())
-        if not profile or not all(profile.get(key) for key in ("host", "ssh_user", "token")):
+        if not profile or not all(profile.get(key) for key in ("host", "ssh_user")):
             self.note("请补全服务器连接信息，保存后将自动继续登录", True)
             self.pending_login = True
             self.edit_profile(index)
@@ -1363,21 +1357,17 @@ class MainWindow(QMainWindow):
         profile["save_credentials"] = bool(save_choice)
         if save_choice:
             profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
-            profile["token"] = protect_secret(unprotect_secret(profile.get("token", "")))
         self.cfg["servers"][index] = profile
         save_config(self.cfg, CONFIG)
         cfg = dict(profile)
         cfg["username"] = current_username()
         if cfg.get("password", "").startswith("dpapi:"):
             cfg["password"] = unprotect_secret(cfg["password"])
-        if cfg.get("token", "").startswith("dpapi:"):
-            cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
         self.connected_index = index
         self.connected_endpoint = self.endpoint
         self.style_server_rows()
         self.pending_password = cfg.get("password", "")
-        self.pending_token = cfg.get("token", "")
         self.login_succeeded = False
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
         self.enter.setText("取消登录")

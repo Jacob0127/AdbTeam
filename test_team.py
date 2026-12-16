@@ -98,9 +98,9 @@ class SSHFixture:
         finally:
             tr.close()
 
-    def config(self, username, token):
+    def config(self, username):
         return dict(host=LOOPBACK, ssh_user="test", password="local-test", ssh_port=self.port,
-                    api_port=self.address[1], token=token, username=username,
+                    api_port=self.address[1], username=username,
                     fingerprint=self.key.fingerprint)
 
     def close(self):
@@ -179,10 +179,10 @@ class Validation(unittest.TestCase):
 
     def test_profile_boundaries(self):
         from team_config import validate_profile
-        base = dict(host="192.168.1.10", ssh_user="android231", password="abc123!", token="token-123", ssh_port=22, api_port=8000)
+        base = dict(host="192.168.1.10", ssh_user="android231", password="abc123!", ssh_port=22, api_port=8000)
         self.assertEqual(validate_profile(base)["host"], base["host"])
         self.assertEqual(validate_profile(base)["service_dir"], "")
-        for bad in ({"host":""}, {"host":"bad host"}, {"ssh_user":"bad user"}, {"password":"bad password"}, {"token":"bad token"}, {"ssh_port":0}, {"api_port":65536}):
+        for bad in ({"host":""}, {"host":"bad host"}, {"ssh_user":"bad user"}, {"password":"bad password"}, {"ssh_port":0}, {"api_port":65536}):
             value = dict(base)
             value.update(bad)
             with self.assertRaises(ValueError):
@@ -221,7 +221,7 @@ class Validation(unittest.TestCase):
             window = team_client.MainWindow(offline=True)
             window.cfg["servers"] = [{
                 "name": "test", "host": "127.0.0.1", "ssh_user": "test",
-                "ssh_port": 22, "api_port": 8000, "token": "token",
+                "ssh_port": 22, "api_port": 8000,
                 "password": "password", "adb": "adb", "save_credentials": False,
             }]
             window.cfg["active"] = 0
@@ -264,10 +264,10 @@ class Validation(unittest.TestCase):
             window = team_client.MainWindow(offline=True)
             window.cfg["servers"] = [
                 {"name": "connected", "host": "127.0.0.1", "ssh_user": "one",
-                 "ssh_port": 22, "api_port": 8000, "token": "t1", "password": "p1",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1",
                  "adb": "adb", "save_credentials": False},
                 {"name": "other", "host": "127.0.0.2", "ssh_user": "two",
-                 "ssh_port": 22, "api_port": 8000, "token": "t2", "password": "p2",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2",
                  "adb": "adb", "save_credentials": False},
             ]
             window.cfg["active"] = 0
@@ -290,7 +290,7 @@ class Validation(unittest.TestCase):
             active_before_add = window.cfg["active"]
             team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(
                 profile, name="added", host="127.0.0.9", ssh_user="new",
-                token="new-token", password="new-password")
+                password="new-password")
             window.pending_login = True
             window.new_profile()
             self.assertEqual(window.cfg["active"], active_before_add)
@@ -307,7 +307,7 @@ class Validation(unittest.TestCase):
 
             window.cfg["servers"].append({
                 "name": "new", "host": "127.0.0.3", "ssh_user": "three",
-                "ssh_port": 22, "api_port": 8000, "token": "t3", "password": "p3",
+                "ssh_port": 22, "api_port": 8000, "password": "p3",
                 "adb": "adb", "save_credentials": False,
             })
             window.select_profile(1)
@@ -318,7 +318,7 @@ class Validation(unittest.TestCase):
             window.connected_endpoint = ""
             window.cfg["servers"].append({
                 "name": "third", "host": "127.0.0.4", "ssh_user": "four",
-                "ssh_port": 22, "api_port": 8000, "token": "t4", "password": "p4",
+                "ssh_port": 22, "api_port": 8000, "password": "p4",
                 "adb": "adb", "save_credentials": False,
             })
             window.connected_index = 2
@@ -364,7 +364,7 @@ class Validation(unittest.TestCase):
                 "pid": 123, "version": "3", "log": "failed to bind management port"}
             state = team_admin.service_snapshot({
                 "host": "server", "ssh_user": "user", "password": "password",
-                "token": "token", "service_dir": "~/adb-team"})
+                "service_dir": "~/adb-team"})
             self.assertEqual(state["state"], "异常")
             self.assertEqual(state["pid"], 123)
         finally:
@@ -413,6 +413,18 @@ class Validation(unittest.TestCase):
             team_service.read_pid = original_read_pid
             team_service.owned_processes = original_owned
             team_service.process_matches = original_matches
+
+    def test_service_removes_obsolete_token_arguments(self):
+        import team_service
+        self.assertEqual(
+            team_service.filter_removed_args(
+                ["--port", "8123", "--token-file", "/tmp/token",
+                 "--show-token", "--auto-stop-after", "0"]),
+            ["--port", "8123", "--auto-stop-after", "0"])
+        self.assertEqual(
+            team_service.filter_removed_args(
+                ["--token-file=/tmp/token", "--ports", "5030,5031"]),
+            ["--ports", "5030,5031"])
 
     def test_service_ui_bulk_completion(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -474,10 +486,10 @@ class Validation(unittest.TestCase):
             window = team_admin.MainWindow(offline=True)
             window.cfg["servers"] = [
                 {"name": "one", "host": "127.0.0.1", "ssh_user": "one",
-                 "ssh_port": 22, "api_port": 8000, "token": "t1",
+                 "ssh_port": 22, "api_port": 8000,
                  "password": "p1", "service_dir": "~/adb-team"},
                 {"name": "two", "host": "127.0.0.2", "ssh_user": "two",
-                 "ssh_port": 22, "api_port": 8000, "token": "t2",
+                 "ssh_port": 22, "api_port": 8000,
                  "password": "p2", "service_dir": "~/adb-team"},
             ]
             window.refresh_profiles()
@@ -503,9 +515,8 @@ class Validation(unittest.TestCase):
 
 class Integration(unittest.TestCase):
     def setUp(self):
-        self.token = secrets.token_urlsafe(20)
         self.ports = new_ports(10)
-        self.server = TeamServer(self.token, 0, self.ports)
+        self.server = TeamServer(0, self.ports)
         self.addCleanup(self.server.server_close)
         background(self.server.serve_forever, .05)
         self.addCleanup(self.server.shutdown)
@@ -513,7 +524,7 @@ class Integration(unittest.TestCase):
         self.addCleanup(self.fixture.close)
 
     def link(self, name, echo=True):
-        cfg = self.fixture.config(name, self.token)
+        cfg = self.fixture.config(name)
         ssh = login(cfg)
         self.addCleanup(ssh.close)
         link = Link(ssh, cfg)
@@ -586,16 +597,12 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(extra.status()["leases"]), len(self.ports))
 
     def test_auth_resume_release(self):
-        cfg = self.fixture.config("A", self.token)
+        cfg = self.fixture.config("A")
         with self.assertRaises(NewHost):
             login(dict(cfg, fingerprint=""))
         with self.assertRaises(RequestError):
             login(dict(cfg, fingerprint="wrong"))
         link = self.link("A")
-        link.cfg["token"] = "wrong"
-        with self.assertRaises(RequestError):
-            link.status()
-        link.cfg["token"] = self.token
         port = self.ports[0]
         grant = link.attach("dev", port)
         link.clear()
@@ -611,7 +618,7 @@ class Integration(unittest.TestCase):
         external = bind_port(0)
         self.addCleanup(external.close)
         p = external.getsockname()[1]
-        server = TeamServer(self.token, 0, [p])
+        server = TeamServer(0, [p])
         self.addCleanup(server.server_close)
         self.assertEqual(server.pool.status()["pool"]["occupied_by_other"], [p])
         external.close()

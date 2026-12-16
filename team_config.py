@@ -138,16 +138,15 @@ def validate_profile(profile, require_credentials=False):
     if result["ssh_port"] == 5037 or result["api_port"] == 5037:
         raise ValueError("客户端端口不能使用系统 ADB 常用的 5037")
     password = str(result.get("password") or "")
-    token = str(result.get("token") or "")
     if require_credentials and not password and not result.get("key"):
         raise ValueError("密码和 SSH 私钥路径至少填写一个")
-    for label, value, limit in (("SSH 密码", password, 256), ("团队口令", token, 256)):
+    for label, value, limit in (("SSH 密码", password, 256),):
         if value and len(value) > limit:
             raise ValueError("%s不能超过 %s 个字符" % (label, limit))
         if value and any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("%s不能包含空格或控制字符" % label)
     result["password"] = password
-    result["token"] = token
+    result.pop("token", None)
     for key, label, limit in (("service_dir", "服务目录", 1024),
                               ("key", "SSH 私钥路径", 1024),
                               ("adb", "ADB 路径", 1024)):
@@ -186,6 +185,9 @@ def normalize_config(raw):
     raw.setdefault("servers", [])
     raw.setdefault("keys", {})
     raw.setdefault("options", {})
+    for profile in raw["servers"]:
+        if isinstance(profile, dict):
+            profile.pop("token", None)
     try:
         raw["active"] = int(raw.get("active", 0))
     except (TypeError, ValueError):

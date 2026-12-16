@@ -98,6 +98,23 @@ def remember_args(args):
                           encoding="utf8")
 
 
+def filter_removed_args(args):
+    """Drop obsolete token options from previously persisted launch commands."""
+    result = []
+    skip = False
+    for value in args:
+        if skip:
+            skip = False
+            continue
+        if value == "--token-file":
+            skip = True
+            continue
+        if str(value).startswith("--token-file=") or value == "--show-token":
+            continue
+        result.append(value)
+    return result
+
+
 def start(args):
     pid = read_pid()
     processes = owned_processes()
@@ -112,7 +129,7 @@ def start(args):
               "(%s)" % command_line(pid), file=sys.stderr)
         return 2
     # Running the service commands again must preserve the launch arguments,
-    # especially the team token and custom port pool.
+    # especially the custom port pool.
     if STATE_FILE.exists():
         try:
             previous = json.loads(STATE_FILE.read_text(encoding="utf8"))
@@ -129,7 +146,8 @@ def start(args):
         except (OSError, ValueError, TypeError):
             previous_args = []
         if not args and previous_args:
-            args = previous_args
+            args = filter_removed_args(previous_args)
+    args = filter_removed_args(args)
     cmd = [sys.executable, str(SERVER)] + list(args)
     with LOG_FILE.open("ab", buffering=0) as log:
         process = subprocess.Popen(
