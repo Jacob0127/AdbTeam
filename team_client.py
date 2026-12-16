@@ -480,6 +480,8 @@ class MainWindow(QMainWindow):
         self.pending_login = False
         self.pending_password = ""
         self.pending_token = ""
+        self.credential_prompt_done = False
+        self.credential_save_choice = False
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -644,7 +646,7 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table_header = self.table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for i, width in [(0, 76), (1, 100), (5, 126)]:
+        for i, width in [(0, 82), (1, 110), (5, 160)]:
             table_header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(i, width)
         board_layout.addWidget(self.table, 1)
@@ -1162,6 +1164,7 @@ class MainWindow(QMainWindow):
         else:
             self.note("登录失败，未保存的密码和团队口令已清空", True)
         self.login_succeeded = False
+        self.credential_prompt_done = False
 
     def confirm(self, title, text):
         dialog = QDialog(self)
@@ -1220,6 +1223,8 @@ class MainWindow(QMainWindow):
         return save_box.isChecked()
 
     def toggle(self):
+        if not self.new_key and not self.pending_login:
+            self.credential_prompt_done = False
         if not self.cfg.get("servers"):
             self.note("尚未配置服务器，请点击 + 新增连接", True)
             self.pending_login = True
@@ -1245,9 +1250,14 @@ class MainWindow(QMainWindow):
             self.pending_login = True
             self.edit_profile(index)
             return
-        save_choice = self.ask_save_credentials(profile)
-        if save_choice is None:
-            return
+        if not self.credential_prompt_done:
+            save_choice = self.ask_save_credentials(profile)
+            if save_choice is None:
+                self.credential_prompt_done = False
+                return
+            self.credential_prompt_done = True
+            self.credential_save_choice = bool(save_choice)
+        save_choice = self.credential_save_choice
         profile["save_credentials"] = bool(save_choice)
         if save_choice:
             profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
@@ -1354,8 +1364,10 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i, j, item)
             if state == "free":
                 action = button("连接", lambda _, n=p: self.connect_port(n), "free")
+                action.setMinimumWidth(72)
             elif state == "used":
                 action = button("强制转发", lambda _, n=p, o=owner: self.connect_port(n, o), "danger")
+                action.setMinimumWidth(92)
             else:
                 action = label("转发中" if state == "mine" else "不可用", "small")
                 action.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1363,7 +1375,7 @@ class MainWindow(QMainWindow):
                 action.setEnabled(can)
             cell = QWidget()
             row_box = QHBoxLayout(cell)
-            row_box.setContentsMargins(7, 4, 7, 4)
+            row_box.setContentsMargins(4, 4, 4, 4)
             row_box.addWidget(action)
             self.table.setCellWidget(i, 5, cell)
         self.fit_rows()
