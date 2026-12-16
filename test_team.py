@@ -203,6 +203,81 @@ class Validation(unittest.TestCase):
             team_client.MainWindow.ask_save_credentials = original_prompt
             team_client.save_config = original_save
 
+    def test_manage_servers_while_connected(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_dialog = team_client.MainWindow.profile_dialog
+        original_confirm = team_client.MainWindow.confirm
+        original_info = team_client.QMessageBox.information
+        original_save = team_client.save_config
+        original_schedule = team_client.MainWindow.schedule_server_rows
+        original_check = team_client.MainWindow.check_devices
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            team_client.MainWindow.schedule_server_rows = lambda self: None
+            team_client.MainWindow.check_devices = lambda self: None
+            team_client.QMessageBox.information = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "connected", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "token": "t1", "password": "p1",
+                 "adb": "adb", "save_credentials": False},
+                {"name": "other", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "token": "t2", "password": "p2",
+                 "adb": "adb", "save_credentials": False},
+            ]
+            window.cfg["active"] = 0
+            window.worker = type("Worker", (), {"stop": threading.Event()})()
+            window.connected_index = 0
+            window.refresh_profiles()
+
+            edited = dict(window.cfg["servers"][1], name="other-renamed")
+            team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(edited)
+            window.edit_profile(1)
+            self.assertEqual(window.cfg["servers"][1]["name"], "other-renamed")
+
+            team_client.MainWindow.confirm = lambda self, title, text: True
+            window.delete_profile(1)
+            self.assertEqual(len(window.cfg["servers"]), 1)
+            self.assertEqual(window.cfg["servers"][0]["name"], "connected")
+            self.assertEqual(window.connected_index, 0)
+
+            window.cfg["servers"].append({
+                "name": "new", "host": "127.0.0.3", "ssh_user": "three",
+                "ssh_port": 22, "api_port": 8000, "token": "t3", "password": "p3",
+                "adb": "adb", "save_credentials": False,
+            })
+            window.select_profile(1)
+            self.assertEqual(window.cfg["active"], 1)
+            self.assertIsNone(window.connected_index)
+            self.assertTrue(window.worker.stop.is_set())
+
+            window.worker = None
+            window.cfg["servers"].append({
+                "name": "third", "host": "127.0.0.4", "ssh_user": "four",
+                "ssh_port": 22, "api_port": 8000, "token": "t4", "password": "p4",
+                "adb": "adb", "save_credentials": False,
+            })
+            window.connected_index = 2
+            window.delete_profile(0)
+            self.assertEqual(window.connected_index, 1)
+        finally:
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+            team_client.MainWindow.profile_dialog = original_dialog
+            team_client.MainWindow.confirm = original_confirm
+            team_client.QMessageBox.information = original_info
+            team_client.save_config = original_save
+            team_client.MainWindow.schedule_server_rows = original_schedule
+            team_client.MainWindow.check_devices = original_check
+
 
 class Integration(unittest.TestCase):
     def setUp(self):

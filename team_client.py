@@ -487,6 +487,7 @@ class MainWindow(QMainWindow):
         self.cfg = load_config(CONFIG) if not offline else normalize_config({})
         self.options = self.cfg["options"]
         self.tray = None
+        self.connected_index = None
         self.switching_to = None
         self.pending_login = False
         self.pending_password = ""
@@ -912,6 +913,7 @@ class MainWindow(QMainWindow):
         self.check_devices()
         self.style_server_rows()
         if self.worker:
+            self.connected_index = None
             self.switching_to = index
             self.note("正在断开当前服务器并切换…")
             self.worker.stop.set()
@@ -933,9 +935,18 @@ class MainWindow(QMainWindow):
     def edit_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
+        endpoint_keys = ("host", "ssh_user", "ssh_port", "api_port")
         was_active = index == int(self.cfg.get("active", 0))
-        data = self.profile_dialog(self.cfg["servers"][index], "编辑服务器连接")
+        original = dict(self.cfg["servers"][index])
+        data = self.profile_dialog(original, "编辑服务器连接")
         if data is None:
+            return
+        if index == self.connected_index and any(
+                str(data.get(key)) != str(original.get(key)) for key in endpoint_keys):
+            QMessageBox.information(
+                self, "正在连接服务器",
+                "当前服务器正在使用中。可以修改名称和记住的凭据；"
+                "IP、用户名、SSH 端口或 API 端口请在切换或退出登录后修改。")
             return
         self.cfg["servers"][index] = data
         if was_active:
@@ -949,11 +960,18 @@ class MainWindow(QMainWindow):
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
+        if index == self.connected_index:
+            QMessageBox.information(
+                self, "正在连接服务器",
+                "请先切换到其他服务器或退出登录，再删除当前正在使用的服务器。")
+            return
         profile = self.cfg["servers"][index]
         if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
             return
         del self.cfg["servers"][index]
         self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1) if self.cfg["servers"] else -1
+        if self.connected_index is not None and index < self.connected_index:
+            self.connected_index -= 1
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
 
@@ -962,10 +980,17 @@ class MainWindow(QMainWindow):
         if not indexes:
             QMessageBox.information(self, "删除服务器", "请先勾选要删除的服务器。")
             return
+        if self.connected_index in indexes:
+            QMessageBox.information(
+                self, "正在连接服务器",
+                "当前正在使用的服务器不能批量删除。请取消勾选它，或先切换、退出登录。")
+            return
         if not self.confirm("批量删除服务器", "确定删除勾选的 %s 个服务器吗？" % len(indexes)):
             return
         for index in reversed(indexes):
             del self.cfg["servers"][index]
+        if self.connected_index is not None:
+            self.connected_index -= sum(index < self.connected_index for index in indexes)
         self.cfg["active"] = (min(int(self.cfg.get("active", 0)),
                                  len(self.cfg["servers"]) - 1)
                               if self.cfg["servers"] else -1)
@@ -1137,8 +1162,7 @@ class MainWindow(QMainWindow):
         self.enter.setEnabled(True)
         self.state.setText("未登录")
         self.summary.setText("登录后自动刷新")
-        for widget in (self.advanced, self.server_scroll, self.batch_delete):
-            widget.setEnabled(True)
+        self.connected_index = None
         self.set_port(0)
         if self.switching_to is not None:
             self.switching_to = None
@@ -1290,12 +1314,11 @@ class MainWindow(QMainWindow):
         if cfg.get("token", "").startswith("dpapi:"):
             cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
+        self.connected_index = index
         self.pending_password = cfg.get("password", "")
         self.pending_token = cfg.get("token", "")
         self.login_succeeded = False
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
-        for widget in (self.advanced, self.server_scroll, self.batch_delete):
-            widget.setEnabled(False)
         self.enter.setText("取消登录")
         self.state.setText("登录中")
         self.note("正在通过 SSH 连接服务器…")
