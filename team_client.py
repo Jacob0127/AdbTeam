@@ -283,7 +283,7 @@ QPushButton#free {
     color:#2466c4;
     background:#edf4ff;
     border:1px solid #dce9ff;
-    padding:5px 12px;
+    padding:2px 8px;
 }
 QPushButton#free:hover {
     background:#e0ecff;
@@ -292,7 +292,7 @@ QPushButton#danger {
     color:#b54d35;
     background:#fff3ef;
     border:1px solid #ffe1d8;
-    padding:5px 10px;
+    padding:2px 8px;
 }
 QPushButton#danger:hover {
     background:#ffe8e1;
@@ -338,7 +338,7 @@ QTableWidget {
 }
 QTableWidget::item {
     border-bottom:1px solid #eef2f7;
-    padding:4px;
+    padding:2px;
 }
 QHeaderView::section {
     color:#718198;
@@ -1349,8 +1349,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.fit_rows)
 
     def fit_rows(self):
-        self.table.verticalHeader().setDefaultSectionSize(
-            min(58, max(39, (self.table.viewport().height() - 2) // 10)))
+        self.table.verticalHeader().setDefaultSectionSize(44)
 
     def render(self):
         pool = self.snapshot.get("pool", {})
@@ -1383,10 +1382,10 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i, j, item)
             if state == "free":
                 action = button("连接", lambda _, n=p: self.connect_port(n), "free")
-                action.setFixedSize(86, 30)
+                action.setFixedSize(86, 24)
             elif state == "used":
                 action = button("强制转发", lambda _, n=p, o=owner: self.connect_port(n, o), "danger")
-                action.setFixedSize(102, 30)
+                action.setFixedSize(102, 24)
             else:
                 action = label("转发中" if state == "mine" else "不可用", "small")
                 action.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1394,10 +1393,9 @@ class MainWindow(QMainWindow):
                 action.setEnabled(can)
             cell = QWidget()
             row_box = QHBoxLayout(cell)
-            row_box.setContentsMargins(8, 4, 8, 4)
-            row_box.addStretch()
-            row_box.addWidget(action)
-            row_box.addStretch()
+            row_box.setContentsMargins(8, 0, 8, 0)
+            row_box.setSpacing(0)
+            row_box.addWidget(action, 1, Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(i, 5, cell)
         self.fit_rows()
 
