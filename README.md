@@ -308,7 +308,7 @@ python3 team_server.py \
   --scale-threshold 70 \
   --scale-step 50 \
   --scale-down-after 300
-  --auto-stop-after 1800
+  --auto-stop-after 7200
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -318,7 +318,7 @@ python3 team_server.py \
 | `--scale-threshold` | `70` | 使用率达到多少百分比时扩容 |
 | `--scale-step` | `50` | 每次扩容当前容量的百分比 |
 | `--scale-down-after` | `300` | 使用率低于 30% 持续多少秒后缩容，设为 `0` 可关闭自动缩容 |
-| `--auto-stop-after` | `0` | 每隔多少秒检查一次；全部端口空闲时自动停止，`0` 表示关闭 |
+| `--auto-stop-after` | `7200` | 每隔多少秒检查一次；全部端口空闲时自动停止，默认 2 小时，`0` 表示关闭 |
 
 扩容只会启用候选列表中的后续端口；缩容只会关闭空闲的尾部端口，正在使用的端口不会被关闭。状态接口会返回 `capacity`、`maximum` 和 `usage_percent`。自动关闭开启时，服务会按照设定间隔检查，仅当全部端口空闲时停止。
 

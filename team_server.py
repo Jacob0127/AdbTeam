@@ -26,7 +26,7 @@ DEFAULT_SCALE_THRESHOLD = 70
 DEFAULT_SCALE_STEP = 50
 DEFAULT_SCALE_DOWN_AFTER = 300
 DEFAULT_SCALE_DOWN_USAGE = 30
-DEFAULT_AUTO_STOP_AFTER = 0
+DEFAULT_AUTO_STOP_AFTER = 7200
 MAX_LINE = 8192
 OPEN_TIMEOUT = 12
 HEARTBEAT_TIMEOUT = 25
@@ -690,7 +690,7 @@ def main():
     parser.add_argument("--scale-down-after", type=int, default=DEFAULT_SCALE_DOWN_AFTER,
                         help="低使用率持续多少秒后缩容，0 表示关闭，默认 300")
     parser.add_argument("--auto-stop-after", type=int, default=DEFAULT_AUTO_STOP_AFTER,
-                        help="每隔多少秒检查一次；全部端口空闲时自动停止，0 表示关闭，默认 0")
+                        help="每隔多少秒检查一次；全部端口空闲时自动停止，0 表示关闭，默认 7200")
     parser.add_argument("--token-file", type=Path, default=Path.home() / ".adb-team" / "token")
     parser.add_argument("--show-token", action="store_true", help="初始化或显示团队口令后退出")
     args = parser.parse_args()
