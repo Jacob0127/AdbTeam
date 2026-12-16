@@ -476,6 +476,7 @@ class MainWindow(QMainWindow):
         self.options = self.cfg["options"]
         self.tray = None
         self.switching_to = None
+        self.pending_login = False
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -896,6 +897,9 @@ class MainWindow(QMainWindow):
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
         self.check_devices()
+        if self.pending_login:
+            self.pending_login = False
+            QTimer.singleShot(100, self.toggle)
 
     def edit_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -909,6 +913,9 @@ class MainWindow(QMainWindow):
             self.cfg["active"] = index
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
+        if self.pending_login:
+            self.pending_login = False
+            QTimer.singleShot(100, self.toggle)
 
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -1147,9 +1154,44 @@ class MainWindow(QMainWindow):
         outer.addLayout(footer)
         return dialog.exec() == 1
 
+    def ask_save_credentials(self, profile):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("保存登录凭据")
+        dialog.resize(450, 290)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+        outer.addWidget(label("保存登录凭据", "dialogTitle"))
+        host = profile.get("host") or "当前服务器"
+        text = label("是否在这台电脑上保存服务器“%s”的密码和团队口令？" % host, "dialogText")
+        text.setWordWrap(True)
+        outer.addWidget(text)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 12, 14, 12)
+        save_box = QCheckBox("保存密码和团队口令")
+        save_box.setChecked(bool(profile.get("save_credentials", False)))
+        card_layout.addWidget(save_box)
+        hint = label("不保存时，本次登录仍可正常进行，但下次需要重新输入。", "dialogText")
+        hint.setWordWrap(True)
+        card_layout.addWidget(hint)
+        outer.addWidget(card)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消登录", dialog.reject, "ghostSmall"))
+        footer.addWidget(button("继续登录", lambda: dialog.done(1), "primary"))
+        outer.addLayout(footer)
+        if dialog.exec() != 1:
+            return None
+        return save_box.isChecked()
+
     def toggle(self):
         if not self.cfg.get("servers"):
             self.note("尚未配置服务器，请点击 + 新增连接", True)
+            self.pending_login = True
             self.new_profile()
             return
         if self.worker:
@@ -1160,17 +1202,32 @@ class MainWindow(QMainWindow):
             self.render()
             self.note("已请求退出登录")
             return
+        index = int(self.cfg.get("active", -1))
         profile = dict(self.current_profile())
+        if not profile or not all(profile.get(key) for key in ("host", "ssh_user", "token")):
+            self.note("请补全服务器连接信息，保存后将自动继续登录", True)
+            self.pending_login = True
+            self.edit_profile(index)
+            return
+        if not profile.get("password") and not profile.get("key"):
+            self.note("请填写 SSH 密码或私钥路径，保存后将自动继续登录", True)
+            self.pending_login = True
+            self.edit_profile(index)
+            return
+        save_choice = self.ask_save_credentials(profile)
+        if save_choice is None:
+            return
+        profile["save_credentials"] = bool(save_choice)
+        if save_choice:
+            profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
+            profile["token"] = protect_secret(unprotect_secret(profile.get("token", "")))
+        else:
+            profile.pop("password", None)
+            profile.pop("token", None)
+        self.cfg["servers"][index] = profile
+        save_config(self.cfg, CONFIG)
         cfg = dict(profile)
         cfg["username"] = current_username()
-        if not all(cfg.get(key) for key in ("host", "ssh_user", "token")):
-            self.note("请点击服务器行的“设置”填写连接信息", True)
-            self.edit_profile(int(self.cfg["active"]))
-            return
-        if not cfg.get("password") and not cfg.get("key"):
-            self.note("请填写 SSH 密码或私钥路径", True)
-            self.edit_profile(int(self.cfg["active"]))
-            return
         if cfg.get("password", "").startswith("dpapi:"):
             cfg["password"] = unprotect_secret(cfg["password"])
         if cfg.get("token", "").startswith("dpapi:"):
