@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 from team_link import Link, NewHost, RequestError, devices, login
 from team_config import (
     DEFAULT_INTERVAL, current_username, default_profile, load_config, normalize_config,
-    protect_secret, save_config, set_startup, unprotect_secret,
+    protect_secret, save_config, set_startup, unprotect_secret, validate_interval, validate_profile,
 )
 
 
@@ -846,15 +846,9 @@ class MainWindow(QMainWindow):
         data = {key: edit.text() if key in ("password", "token") else edit.text().strip()
                 for key, edit in inputs.items()}
         try:
-            data["ssh_port"] = int(data["ssh_port"])
-            data["api_port"] = int(data["api_port"])
-            if not (0 < data["ssh_port"] < 65536 and 0 < data["api_port"] < 65536):
-                raise ValueError
-        except ValueError:
-            self.confirm("端口格式错误", "端口必须是 1 到 65535 的整数。")
-            return None
-        if not data["host"]:
-            self.confirm("信息不完整", "服务器 IP 不能为空。")
+            data = validate_profile(data)
+        except ValueError as exc:
+            self.confirm("输入内容有误", str(exc))
             return None
         data["name"] = data["name"] or data["host"]
         data["save_credentials"] = save_box.isChecked()
@@ -1077,7 +1071,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != 1:
             return
         try:
-            new_interval = max(5, int(interval.text().strip() or DEFAULT_INTERVAL))
+            new_interval = validate_interval(interval.text())
         except ValueError:
             self.confirm("设置格式错误", "检查间隔必须是至少 5 秒的整数。")
             return

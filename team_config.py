@@ -92,6 +92,80 @@ def default_options():
     }
 
 
+VALID_HOST_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:[]")
+
+
+def validate_profile(profile, require_credentials=False):
+    """Validate and normalize one server profile without changing its meaning."""
+    if not isinstance(profile, dict):
+        raise ValueError("服务器配置格式错误")
+    result = default_profile()
+    result.update(profile)
+    host = str(result.get("host") or "").strip()
+    if not host:
+        raise ValueError("服务器 IP 或主机名不能为空")
+    if len(host) > 253:
+        raise ValueError("服务器 IP 或主机名不能超过 253 个字符")
+    if any(ch not in VALID_HOST_CHARS for ch in host):
+        raise ValueError("服务器 IP 或主机名只能包含字母、数字、点、横线、下划线、冒号和方括号")
+    if host.count("[") != host.count("]"):
+        raise ValueError("服务器地址的 IPv6 方括号不匹配")
+    result["host"] = host
+    name = str(result.get("name") or "").strip()
+    if len(name) > 64:
+        raise ValueError("配置名称不能超过 64 个字符")
+    if any(not ch.isprintable() for ch in name):
+        raise ValueError("配置名称不能包含控制字符")
+    result["name"] = name or host
+    user = str(result.get("ssh_user") or "").strip()
+    if not user:
+        raise ValueError("SSH 用户名不能为空")
+    if len(user) > 64:
+        raise ValueError("SSH 用户名不能超过 64 个字符")
+    if any(ch.isspace() or not ch.isprintable() or ch in "/\\@:" for ch in user):
+        raise ValueError("SSH 用户名不能包含空格、斜杠、@ 或冒号")
+    result["ssh_user"] = user
+    for key in ("ssh_port", "api_port"):
+        try:
+            value = int(result.get(key))
+        except (TypeError, ValueError):
+            raise ValueError("%s 必须是整数" % key)
+        if not 1 <= value <= 65535:
+            raise ValueError("%s 必须在 1 到 65535 之间" % key)
+        result[key] = value
+    if result["ssh_port"] == 5037 or result["api_port"] == 5037:
+        raise ValueError("客户端端口不能使用系统 ADB 常用的 5037")
+    password = str(result.get("password") or "")
+    token = str(result.get("token") or "")
+    if require_credentials and not password and not result.get("key"):
+        raise ValueError("密码和 SSH 私钥路径至少填写一个")
+    for label, value, limit in (("SSH 密码", password, 256), ("团队口令", token, 256)):
+        if value and len(value) > limit:
+            raise ValueError("%s不能超过 %s 个字符" % (label, limit))
+        if value and any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("%s不能包含空格或控制字符" % label)
+    result["password"] = password
+    result["token"] = token
+    for key, label, limit in (("key", "SSH 私钥路径", 1024), ("adb", "ADB 路径", 1024)):
+        value = str(result.get(key) or "").strip()
+        if len(value) > limit:
+            raise ValueError("%s不能超过 %s 个字符" % (label, limit))
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("%s不能包含控制字符" % label)
+        result[key] = value or ("adb" if key == "adb" else "")
+    return result
+
+
+def validate_interval(value, minimum=5, maximum=86400):
+    try:
+        value = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError("检查间隔必须是整数")
+    if not minimum <= value <= maximum:
+        raise ValueError("检查间隔必须在 %s 到 %s 秒之间" % (minimum, maximum))
+    return value
+
+
 def normalize_config(raw):
     if not isinstance(raw, dict):
         raw = {}

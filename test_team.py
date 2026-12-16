@@ -137,6 +137,25 @@ class Echo:
             pass
 
 
+class Validation(unittest.TestCase):
+    def test_profile_boundaries(self):
+        from team_config import validate_profile
+        base = dict(host="192.168.1.10", ssh_user="android231", password="abc123!", token="token-123", ssh_port=22, api_port=8000)
+        self.assertEqual(validate_profile(base)["host"], base["host"])
+        for bad in ({"host":""}, {"host":"bad host"}, {"ssh_user":"bad user"}, {"password":"bad password"}, {"token":"bad token"}, {"ssh_port":0}, {"api_port":65536}):
+            value = dict(base)
+            value.update(bad)
+            with self.assertRaises(ValueError):
+                validate_profile(value)
+
+    def test_interval_boundaries(self):
+        from team_config import validate_interval
+        self.assertEqual(validate_interval("60"), 60)
+        for value in ("0", "4", "86401", "abc"):
+            with self.assertRaises(ValueError):
+                validate_interval(value)
+
+
 class Integration(unittest.TestCase):
     def setUp(self):
         self.token = secrets.token_urlsafe(20)

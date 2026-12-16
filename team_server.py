@@ -700,11 +700,20 @@ def main():
         if args.show_token:
             print(token)
             return
-        ports = tuple(int(p.strip()) for p in args.ports.split(","))
+        try:
+            ports = tuple(int(p.strip()) for p in args.ports.split(","))
+        except ValueError:
+            raise ValueError("ADB 端口列表必须是逗号分隔的整数")
         if not 1 <= args.port <= 65535 or args.port == 5037:
-            raise ValueError("管理端口无效")
+            raise ValueError("管理端口必须是 1 到 65535 之间，且不能使用 5037")
         if not 1 <= args.initial_ports <= len(ports):
             raise ValueError("初始端口数量必须在 1 到候选端口总数之间")
+        if not 1 <= args.scale_threshold <= 100:
+            raise ValueError("扩容阈值必须在 1 到 100 之间")
+        if not 1 <= args.scale_step <= 100:
+            raise ValueError("扩容步长必须在 1 到 100 之间")
+        if args.scale_down_after < 0:
+            raise ValueError("缩容等待时间不能为负数")
         if args.auto_stop_after < 0:
             raise ValueError("自动关闭间隔不能为负数")
 
