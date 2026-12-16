@@ -358,6 +358,12 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height:0;
 }
+QFrame#userRow {
+    background:#f6f8fb;
+    border:1px solid #e3e9f1;
+    border-radius:8px;
+}
+QLabel#userName {font-size:12px;font-weight:600;color:#40526c;}
 QFrame#dialogCard {
     background:#f7f9fc;
     border:1px solid #e3e9f2;
@@ -549,12 +555,17 @@ class MainWindow(QMainWindow):
         self.server_summary.setWordWrap(True)
         side.addWidget(self.server_summary)
 
-        self.username = QLineEdit(current_username())
-        self.username.setReadOnly(True)
-        self.username.setEnabled(False)
-        self.username.setToolTip("来自当前 Windows 用户")
-        side.addWidget(label("本机用户", "sidebarLabel"))
-        side.addWidget(self.username)
+        user_row = QFrame()
+        user_row.setObjectName("userRow")
+        user_layout = QHBoxLayout(user_row)
+        user_layout.setContentsMargins(10, 8, 10, 8)
+        user_layout.setSpacing(7)
+        user_layout.addWidget(label("当前用户", "sidebarLabel"))
+        self.username = label(current_username(), "userName")
+        self.username.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.username.setToolTip(current_username())
+        user_layout.addWidget(self.username, 1)
+        side.addWidget(user_row)
 
         self.enter = button("登录并查看端口", self.toggle, "primary")
         self.enter.setMinimumHeight(40)
