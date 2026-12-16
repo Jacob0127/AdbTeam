@@ -942,15 +942,18 @@ class MainWindow(QMainWindow):
             self.style_server_rows()
 
     def new_profile(self):
+        had_servers = bool(self.cfg["servers"])
         data = self.profile_dialog(default_profile(), "新增服务器连接")
         if data is None:
             return
         self.cfg["servers"].append(data)
-        self.cfg["active"] = len(self.cfg["servers"]) - 1
+        if not had_servers:
+            self.cfg["active"] = 0
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
-        self.check_devices()
-        if self.pending_login:
+        if not had_servers:
+            self.check_devices()
+        if not had_servers and self.pending_login:
             self.pending_login = False
             QTimer.singleShot(100, self.toggle)
 

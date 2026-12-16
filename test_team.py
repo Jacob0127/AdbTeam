@@ -247,10 +247,22 @@ class Validation(unittest.TestCase):
             window.edit_profile(1)
             self.assertEqual(window.cfg["servers"][1]["name"], "other-renamed")
 
+            active_before_add = window.cfg["active"]
+            team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(
+                profile, name="added", host="127.0.0.9", ssh_user="new",
+                token="new-token", password="new-password")
+            window.pending_login = True
+            window.new_profile()
+            self.assertEqual(window.cfg["active"], active_before_add)
+            self.assertEqual(window.cfg["servers"][-1]["name"], "added")
+            self.assertTrue(window.pending_login)
+
             team_client.MainWindow.confirm = lambda self, title, text: True
-            window.delete_profile(1)
-            self.assertEqual(len(window.cfg["servers"]), 1)
-            self.assertEqual(window.cfg["servers"][0]["name"], "connected")
+            added_index = next(i for i, item in enumerate(window.cfg["servers"])
+                               if item["name"] == "added")
+            window.delete_profile(added_index)
+            self.assertEqual([item["name"] for item in window.cfg["servers"]],
+                             ["connected", "other-renamed"])
             self.assertEqual(window.connected_index, 0)
 
             window.cfg["servers"].append({
