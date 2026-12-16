@@ -405,6 +405,14 @@ QFrame#serverRow[selected="true"] {
     background:#edf4ff;
     border:1px solid #91b5ee;
 }
+QFrame#serverRow[inUse="true"] {
+    background:#edf4ff;
+    border:1px solid #91b5ee;
+}
+QFrame#serverRow[inUse="true"]:hover {
+    background:#edf4ff;
+    border-color:#91b5ee;
+}
 QLabel#serverDot {
     font-size:17px;
     color:#b5c0cf;
@@ -488,6 +496,7 @@ class MainWindow(QMainWindow):
         self.options = self.cfg["options"]
         self.tray = None
         self.connected_index = None
+        self.connected_endpoint = ""
         self.switching_to = None
         self.pending_login = False
         self.pending_password = ""
@@ -713,7 +722,9 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", 0))
         for index, row in enumerate(self.server_row_widgets):
             selected = index == active
+            in_use = self.profile_in_use(self.cfg["servers"][index])
             row.setProperty("selected", selected)
+            row.setProperty("inUse", in_use)
             row.style().unpolish(row)
             row.style().polish(row)
             dot = getattr(row, "server_dot", None)
@@ -728,9 +739,16 @@ class MainWindow(QMainWindow):
                     "font-weight:600;font-size:13px;color:%s;" %
                     ("#235dd9" if selected else "#263b59"))
 
+    def profile_endpoint(self, profile):
+        return "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
+
+    def profile_in_use(self, profile):
+        return bool(self.connected_endpoint) and self.profile_endpoint(profile) == self.connected_endpoint
+
     def row_clicked(self, event, index):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.select_profile(index)
+            if not self.profile_in_use(self.cfg["servers"][index]):
+                self.select_profile(index)
         event.accept()
 
     def schedule_server_rows(self):
@@ -741,10 +759,12 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", -1))
         for index, profile in enumerate(self.cfg["servers"]):
             selected = index == active
+            in_use = self.profile_in_use(profile)
             row = QFrame()
             row.setObjectName("serverRow")
             row.setProperty("selected", selected)
-            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.setProperty("inUse", in_use)
+            row.setCursor(Qt.CursorShape.ArrowCursor if in_use else Qt.CursorShape.PointingHandCursor)
             row.mousePressEvent = lambda event, n=index: self.row_clicked(event, n)
             layout = QHBoxLayout(row)
             row.setMinimumHeight(64)
@@ -781,12 +801,14 @@ class MainWindow(QMainWindow):
 
             gear = button("⚙", lambda _, n=index: self.edit_profile(n), "icon")
             gear.setFixedSize(28, 28)
-            gear.setToolTip("编辑服务器")
+            gear.setEnabled(not in_use)
+            gear.setToolTip("当前服务器使用中，退出登录后可编辑" if in_use else "编辑服务器")
             layout.addWidget(gear)
 
             minus = button("−", lambda _, n=index: self.delete_profile(n), "icon")
             minus.setFixedSize(28, 28)
-            minus.setToolTip("删除服务器")
+            minus.setEnabled(not in_use)
+            minus.setToolTip("当前服务器使用中，退出登录后可删除" if in_use else "删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
             self.server_row_widgets.append(row)
@@ -913,11 +935,11 @@ class MainWindow(QMainWindow):
         self.check_devices()
         self.style_server_rows()
         if self.worker:
-            self.connected_index = None
             self.switching_to = index
             self.note("正在断开当前服务器并切换…")
             self.worker.stop.set()
             self.enter.setEnabled(False)
+            self.style_server_rows()
 
     def new_profile(self):
         data = self.profile_dialog(default_profile(), "新增服务器连接")
@@ -1163,6 +1185,7 @@ class MainWindow(QMainWindow):
         self.state.setText("未登录")
         self.summary.setText("登录后自动刷新")
         self.connected_index = None
+        self.connected_endpoint = ""
         self.set_port(0)
         if self.switching_to is not None:
             self.switching_to = None
@@ -1315,6 +1338,8 @@ class MainWindow(QMainWindow):
             cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
         self.connected_index = index
+        self.connected_endpoint = self.endpoint
+        self.style_server_rows()
         self.pending_password = cfg.get("password", "")
         self.pending_token = cfg.get("token", "")
         self.login_succeeded = False

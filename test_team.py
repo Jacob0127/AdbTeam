@@ -233,7 +233,14 @@ class Validation(unittest.TestCase):
             window.cfg["active"] = 0
             window.worker = type("Worker", (), {"stop": threading.Event()})()
             window.connected_index = 0
+            window.connected_endpoint = window.profile_endpoint(window.cfg["servers"][0])
             window.refresh_profiles()
+            self.assertTrue(window.profile_in_use(window.cfg["servers"][0]))
+            self.assertFalse(window.profile_in_use(window.cfg["servers"][1]))
+            gear = window.server_row_widgets[0].findChildren(team_client.QPushButton)[0]
+            minus = window.server_row_widgets[0].findChildren(team_client.QPushButton)[1]
+            self.assertFalse(gear.isEnabled())
+            self.assertFalse(minus.isEnabled())
 
             edited = dict(window.cfg["servers"][1], name="other-renamed")
             team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(edited)
@@ -253,10 +260,10 @@ class Validation(unittest.TestCase):
             })
             window.select_profile(1)
             self.assertEqual(window.cfg["active"], 1)
-            self.assertIsNone(window.connected_index)
             self.assertTrue(window.worker.stop.is_set())
 
             window.worker = None
+            window.connected_endpoint = ""
             window.cfg["servers"].append({
                 "name": "third", "host": "127.0.0.4", "ssh_user": "four",
                 "ssh_port": 22, "api_port": 8000, "token": "t4", "password": "p4",
