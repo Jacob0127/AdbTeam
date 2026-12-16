@@ -874,11 +874,22 @@ class MainWindow(QMainWindow):
         save_config(self.cfg, CONFIG)
         self.refresh_profiles()
 
+    def clear_transient_credentials(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
+            return
+        profile = self.cfg["servers"][index]
+        if profile.get("save_credentials"):
+            return
+        profile.pop("password", None)
+        profile.pop("token", None)
+
     def select_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
-        if index == int(self.cfg.get("active", 0)) and not self.worker:
+        previous = int(self.cfg.get("active", -1))
+        if index == previous and not self.worker:
             return
+        self.clear_transient_credentials(previous)
         self.cfg["active"] = index
         self.load_profile(self.cfg["servers"][index])
         save_config(self.cfg, CONFIG)
