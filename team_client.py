@@ -857,8 +857,10 @@ class MainWindow(QMainWindow):
             data["password"] = protect_secret(data["password"])
             data["token"] = protect_secret(data["token"])
         else:
-            data.pop("password", None)
-            data.pop("token", None)
+            # Keep them in memory for the login that follows the dialog. The
+            # save flag ensures save_config strips them from disk.
+            data["password"] = str(data.get("password", ""))
+            data["token"] = str(data.get("token", ""))
         return data
 
     def load_profile(self, profile):
@@ -1221,9 +1223,6 @@ class MainWindow(QMainWindow):
         if save_choice:
             profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
             profile["token"] = protect_secret(unprotect_secret(profile.get("token", "")))
-        else:
-            profile.pop("password", None)
-            profile.pop("token", None)
         self.cfg["servers"][index] = profile
         save_config(self.cfg, CONFIG)
         cfg = dict(profile)
