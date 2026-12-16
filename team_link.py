@@ -18,13 +18,113 @@ class RequestError(Exception):
 
 
 class TaskError(RequestError):
-    def __init__(self, message, refresh=False):
+    def __init__(self, message, refresh=False, output="", error=""):
         super().__init__(message)
         self.refresh = refresh
+        self.output = output
+        self.error = error
 
 
 class NewHost(Exception):
     pass
+
+
+def remote_directory(value):
+    """Return a shell-safe path, expanding a leading tilde on the server."""
+    value = str(value or "~/adb-team").strip()
+    if value == "~":
+        return '"$HOME"'
+    if value.startswith("~/"):
+        return '"$HOME"/%s' % shlex.quote(value[2:])
+    return shlex.quote(value)
+
+
+DISCOVER_SERVICE = r'''
+import json
+import os
+from pathlib import Path
+
+configured = os.environ.get("ADB_SERVICE_DIR", "").strip()
+if configured:
+    path = Path(configured).expanduser().resolve()
+    if (path / "team_service.py").is_file():
+        print(path)
+        raise SystemExit(0)
+procs = []
+for entry in Path("/proc").iterdir():
+    if not entry.name.isdigit():
+        continue
+    try:
+        cwd = Path(str(entry / "cwd")).resolve()
+        parts = (entry / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    except OSError:
+        continue
+    for raw in parts:
+        name = Path(raw.decode("utf8", "replace")).name
+        if name != "team_server.py":
+            continue
+        value = Path(raw.decode("utf8", "replace"))
+        directory = (value if value.is_absolute() else cwd / value).resolve().parent
+        if (directory / "team_service.py").is_file():
+            procs.append(str(directory))
+        break
+unique = sorted(set(procs))
+if len(unique) == 1:
+    print(unique[0])
+    raise SystemExit(0)
+if len(unique) > 1:
+    raise SystemExit("MULTI:" + ",".join(unique))
+roots = [Path.home(), Path("/opt"), Path("/work"), Path("/srv")]
+matches = set()
+for root in roots:
+    if not root.is_dir():
+        continue
+    try:
+        walker = os.walk(root)
+        for current, dirs, files in walker:
+            depth = len(Path(current).relative_to(root).parts)
+            if depth >= 5:
+                dirs[:] = []
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"node_modules", ".git", "__pycache__"}]
+            if "team_service.py" in files:
+                matches.add(str(Path(current).resolve()))
+    except OSError:
+        pass
+if len(matches) == 1:
+    print(matches.pop())
+    raise SystemExit(0)
+if len(matches) > 1:
+    raise SystemExit("MULTI:" + ",".join(sorted(matches)))
+raise SystemExit("NOTFOUND")
+'''
+
+
+def resolve_service_directory_connection(ssh, configured=""):
+    """Find one deployed service directory over an existing SSH connection."""
+    command = "ADB_SERVICE_DIR=%s python3 -c %s" % (
+        shlex.quote(str(configured or "")), shlex.quote(DISCOVER_SERVICE))
+    _, stdout, stderr = ssh.exec_command(command, timeout=30)
+    output = stdout.read(4096).decode("utf8", "replace").strip()
+    error = stderr.read(4096).decode("utf8", "replace").strip()
+    code = stdout.channel.recv_exit_status()
+    if code == 0 and output:
+        return output, ""
+    if output.startswith("MULTI:"):
+        return "", "发现多个 ADB Team 安装目录：%s。请在“服务目录”中指定一个。" % (
+            output[6:].replace(",", "\n"))
+    detail = (error or output or "NOTFOUND").splitlines()[-1]
+    if detail == "NOTFOUND":
+        return "", "未找到 team_service.py。请填写该服务器上的服务目录。"
+    return "", detail
+
+
+def resolve_service_directory(cfg):
+    """Convenience wrapper that opens and closes its own SSH connection."""
+    ssh = login(cfg)
+    try:
+        return resolve_service_directory_connection(ssh, cfg.get("service_dir"))
+    finally:
+        ssh.close()
 
 
 class CheckKey(paramiko.MissingHostKeyPolicy):
@@ -66,20 +166,23 @@ def remote_service(cfg, action):
     """
     if action not in ("status", "start", "stop", "restart"):
         raise ValueError("unsupported service action")
-    directory = str(cfg.get("service_dir") or "~/adb-team").strip()
-    command = "cd -- %s && python3 team_service.py %s" % (
-        shlex.quote(directory), shlex.quote(action))
     ssh = login(cfg)
     try:
+        directory, error = resolve_service_directory_connection(
+            ssh, cfg.get("service_dir"))
+        if error:
+            raise TaskError(error, refresh=False)
+        command = "cd -- %s && python3 team_service.py %s" % (
+            remote_directory(directory), shlex.quote(action))
         _, stdout, stderr = ssh.exec_command(command, timeout=18)
         output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
         error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
         code = stdout.channel.recv_exit_status()
     finally:
         ssh.close()
-    if code not in (0, 1):
+    if code != 0:
         detail = (error or output).splitlines()[-1:] or ["远程管理命令失败"]
-        raise TaskError(detail[0], refresh=True)
+        raise TaskError(detail[0], refresh=True, output=output, error=error)
     running = bool(code == 0 and output.startswith("running")) if action in (
         "status", "stop") else bool(code == 0 and "started" in output.lower())
     return {
@@ -90,22 +193,33 @@ def remote_service(cfg, action):
     }
 
 
-def service_runtime(cfg):
-    """Read pid and log details without starting or stopping the service."""
-    directory = str(cfg.get("service_dir") or "~/adb-team").strip()
-    command = "cd -- %s && python3 team_service.py --json status" % shlex.quote(directory)
+def service_status(cfg):
+    """Read manager version, PID and logs through one SSH connection."""
     ssh = login(cfg)
     try:
+        directory, error = resolve_service_directory_connection(
+            ssh, cfg.get("service_dir"))
+        if error:
+            raise TaskError(error, refresh=False)
+        command = ("cd -- %s && python3 team_service.py --json status" %
+                   remote_directory(directory))
         _, stdout, stderr = ssh.exec_command(command, timeout=12)
         output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
         error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
         code = stdout.channel.recv_exit_status()
     finally:
         ssh.close()
-    if code:
+    if code not in (0, 1):
         raise TaskError((error or output or "无法读取服务运行信息").splitlines()[-1],
-                        refresh=True)
-    return json.loads(output)
+                        refresh=True, output=output, error=error)
+    try:
+        state = json.loads(output)
+    except ValueError:
+        raise TaskError("服务端 team_service.py 不是当前版本", refresh=True,
+                        output=output, error=error)
+    state["version"] = str(state.get("version", ""))
+    state["directory"] = directory
+    return state
 
 
 def exact(sock, n):

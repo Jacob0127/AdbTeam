@@ -12,7 +12,7 @@ ROOT = Path.home() / ".adb-team"
 CONFIG = ROOT / "client.json"
 DEFAULT_INTERVAL = 60
 STARTUP_NAME = "ADB Team"
-DEFAULT_SERVICE_DIR = "~/adb-team"
+DEFAULT_SERVICE_DIR = ""
 
 
 def current_username():
@@ -156,8 +156,6 @@ def validate_profile(profile, require_credentials=False):
             raise ValueError("%s不能超过 %s 个字符" % (label, limit))
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("%s不能包含控制字符" % label)
-        if not value and key == "service_dir":
-            value = DEFAULT_SERVICE_DIR
         result[key] = value or ("adb" if key == "adb" else "")
     return result
 

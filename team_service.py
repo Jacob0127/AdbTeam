@@ -15,6 +15,7 @@ SERVER = HERE / "team_server.py"
 PID_FILE = HERE / "server.pid"
 LOG_FILE = HERE / "server.log"
 STATE_FILE = HERE / "server.json"
+VERSION = "3"
 
 
 def read_pid():
@@ -216,7 +217,7 @@ def state_snapshot():
         log = LOG_FILE.read_text(encoding="utf8", errors="replace")[-12000:]
     except OSError:
         log = ""
-    return {"running": bool(pid), "pid": pid, "log": log}
+    return {"running": bool(pid), "pid": pid, "version": VERSION, "log": log}
 
 
 def resolved_pid():

@@ -13,7 +13,10 @@ import unittest
 
 import paramiko
 
-from team_link import Link, login, NewHost, RequestError, exact, copy_bytes, devices
+from team_link import (
+    Link, login, NewHost, RequestError, exact, copy_bytes, devices,
+    remote_directory, resolve_service_directory_connection,
+)
 from team_server import TeamServer, LOOPBACK, DEFAULT_PORTS, PortPool, background, bind_port
 
 
@@ -138,11 +141,47 @@ class Echo:
 
 
 class Validation(unittest.TestCase):
+    def test_remote_directory_expands_home(self):
+        self.assertEqual(remote_directory(None), '"$HOME"/adb-team')
+        self.assertEqual(remote_directory("~/adb-team"), '"$HOME"/adb-team')
+        self.assertEqual(remote_directory("/opt/adb team"), "'/opt/adb team'")
+
+    def test_service_directory_discovery_errors(self):
+        class Stdout:
+            def __init__(self, value, code):
+                self.value = value
+                self.channel = type(
+                    "Channel", (), {"recv_exit_status": lambda _: code})()
+            def read(self, unused):
+                return self.value
+
+        class SSH:
+            def __init__(self, value, code=0):
+                self.value = value
+                self.code = code
+                self.channel = type(
+                    "Channel", (), {"recv_exit_status": lambda _: code})()
+            def exec_command(self, command, timeout):
+                return None, self, Stdout(b"", 0)
+            def read(self, unused):
+                return self.value.encode()
+
+        directory, error = resolve_service_directory_connection(SSH("/opt/app\n"))
+        self.assertEqual(directory, "/opt/app")
+        self.assertEqual(error, "")
+        directory, error = resolve_service_directory_connection(
+            SSH("MULTI:/opt/a,/opt/b\n", 1))
+        self.assertEqual(directory, "")
+        self.assertIn("多个", error)
+        directory, error = resolve_service_directory_connection(SSH("NOTFOUND\n", 1))
+        self.assertEqual(directory, "")
+        self.assertIn("未找到", error)
+
     def test_profile_boundaries(self):
         from team_config import validate_profile
         base = dict(host="192.168.1.10", ssh_user="android231", password="abc123!", token="token-123", ssh_port=22, api_port=8000)
         self.assertEqual(validate_profile(base)["host"], base["host"])
-        self.assertEqual(validate_profile(base)["service_dir"], "~/adb-team")
+        self.assertEqual(validate_profile(base)["service_dir"], "")
         for bad in ({"host":""}, {"host":"bad host"}, {"ssh_user":"bad user"}, {"password":"bad password"}, {"token":"bad token"}, {"ssh_port":0}, {"api_port":65536}):
             value = dict(base)
             value.update(bad)
@@ -317,12 +356,12 @@ class Validation(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         original_login = team_admin.login
         original_link = team_admin.Link
-        original_runtime = team_admin.service_runtime
+        original_status = team_admin.service_status
         try:
             team_admin.login = lambda cfg: DummySSH()
             team_admin.Link = DummyLink
-            team_admin.service_runtime = lambda cfg: {
-                "pid": 123, "log": "failed to bind management port"}
+            team_admin.service_status = lambda cfg: {
+                "pid": 123, "version": "3", "log": "failed to bind management port"}
             state = team_admin.service_snapshot({
                 "host": "server", "ssh_user": "user", "password": "password",
                 "token": "token", "service_dir": "~/adb-team"})
@@ -331,7 +370,7 @@ class Validation(unittest.TestCase):
         finally:
             team_admin.login = original_login
             team_admin.Link = original_link
-            team_admin.service_runtime = original_runtime
+            team_admin.service_status = original_status
 
     def test_client_has_no_service_manager(self):
         """The ordinary client must not expose any admin/service management UI."""

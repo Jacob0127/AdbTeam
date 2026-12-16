@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (
 
 from admin_auth import require_admin_login
 from team_link import (
-    Link, NewHost, RequestError, TaskError, login, remote_service, service_runtime,
+    Link, NewHost, RequestError, TaskError, login, remote_service,
+    service_status,
 )
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
@@ -65,6 +66,12 @@ def service_snapshot(profile):
     except NewHost as exc:
         raise HostKeyConfirmation(str(exc))
     try:
+        remote = service_status(cfg)
+        if remote.get("version") != "3":
+            return {"state": "需更新",
+                    "detail": "服务端 team_service.py 不是当前版本",
+                    "pid": remote.get("pid", ""), "ports": 0, "free": 0,
+                    "used": 0, "log": remote.get("log", "")}
         link = Link(ssh, cfg)
         try:
             data = link.status()
@@ -73,11 +80,7 @@ def service_snapshot(profile):
             http_error = "团队口令不正确" if "口令" in str(exc) else str(exc)
         else:
             http_error = ""
-        try:
-            process = service_runtime(cfg)
-        except TaskError as exc:
-            exc.refresh = False
-            raise
+        process = remote
     finally:
         ssh.close()
     result.update(process)
@@ -483,8 +486,7 @@ class MainWindow(QMainWindow):
             ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
-            ("service_dir", "服务目录", profile.get("service_dir") or
-             DEFAULT_SERVICE_DIR),
+            ("service_dir", "服务目录（可选）", profile.get("service_dir") or ""),
             ("key", "SSH 私钥路径", profile.get("key") or ""),
         )
         for key, caption, value in fields:
@@ -492,6 +494,8 @@ class MainWindow(QMainWindow):
             edit.setMinimumWidth(300)
             if key == "name":
                 edit.setPlaceholderText("默认使用服务器 IP")
+            if key == "service_dir":
+                edit.setPlaceholderText("留空自动发现 team_service.py")
             if key in ("password", "token"):
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             inputs[key] = edit
@@ -727,12 +731,18 @@ class MainWindow(QMainWindow):
                         if "口令" in detail:
                             detail = "团队口令不正确"
                         state = {"state": "异常", "detail": detail, "pid": "",
-                                 "ports": 0, "free": 0, "used": 0, "log": ""}
+                                 "ports": 0, "free": 0, "used": 0, "log": "",
+                                 "operation": str(getattr(exc, "output", "") or
+                                                   getattr(exc, "error", "") or "")}
                         if getattr(exc, "refresh", False):
                             try:
                                 position = self.job_indexes.index(index)
-                                state = service_snapshot(jobs_to_run[position][1])
-                                state.setdefault("detail", "操作失败，已刷新为当前状态")
+                                refreshed = service_snapshot(jobs_to_run[position][1])
+                                refreshed["operation"] = state["operation"]
+                                refresh_detail = refreshed.get("detail", "")
+                                refreshed["detail"] = "%s；刷新后：%s" % (
+                                    detail, refresh_detail)
+                                state = refreshed
                             except HostKeyConfirmation as key_exc:
                                 state = {"state": "待确认",
                                          "detail": "首次连接，请核对 SSH 主机指纹",

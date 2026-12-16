@@ -882,8 +882,6 @@ class MainWindow(QMainWindow):
             ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
-            ("service_dir", "服务目录", profile.get("service_dir") or
-             DEFAULT_SERVICE_DIR),
             ("key", "SSH 私钥路径", profile.get("key") or ""),
             ("adb", "ADB 路径", profile.get("adb") or "adb"),
         )
