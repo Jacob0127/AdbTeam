@@ -287,13 +287,15 @@ QPushButton#danger:hover {
     background:#ffe8e1;
 }
 QPushButton#icon {
-    border:1px solid #dbe3ee;
+    border:1px solid #d8e1ed;
     background:#ffffff;
     color:#49607c;
-    border-radius:8px;
-    padding:4px;
-    min-width:24px;
-    min-height:24px;
+    border-radius:9px;
+    padding:2px;
+    min-width:26px;
+    max-width:30px;
+    min-height:26px;
+    max-height:30px;
 }
 QPushButton#icon:hover {
     background:#eef5ff;
@@ -356,6 +358,17 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height:0;
 }
+QFrame#dialogCard {
+    background:#f7f9fc;
+    border:1px solid #e3e9f2;
+    border-radius:10px;
+}
+QLabel#dialogTitle {font-size:20px;font-weight:700;color:#1f304a;}
+QLabel#dialogText {font-size:13px;color:#6c7e94;}
+QPushButton#choice {text-align:left;padding:12px 14px;font-weight:600;color:#2c4d7b;background:#ffffff;border:1px solid #d8e3f0;}
+QPushButton#choice:hover {background:#eef5ff;border-color:#8db2e9;}
+QPushButton#choiceDanger {text-align:left;padding:12px 14px;font-weight:600;color:#a84631;background:#fff7f4;border:1px solid #f3d8ce;}
+QPushButton#choiceDanger:hover {background:#ffede6;border-color:#ebbfae;}
 QToolTip {
     background:#1d2d46;
     color:#ffffff;
@@ -490,7 +503,7 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(330)
+        sidebar.setFixedWidth(350)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(18, 20, 18, 18)
         side.setSpacing(13)
@@ -524,10 +537,10 @@ class MainWindow(QMainWindow):
         self.server_scroll.setWidgetResizable(True)
         self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.server_scroll.setMinimumHeight(140)
+        self.server_scroll.setMinimumHeight(180)
         self.server_host = QWidget()
         self.server_rows = QVBoxLayout(self.server_host)
-        self.server_rows.setContentsMargins(0, 0, 1, 0)
+        self.server_rows.setContentsMargins(0, 0, 0, 0)
         self.server_rows.setSpacing(8)
         self.server_rows.addStretch()
         self.server_scroll.setWidget(self.server_host)
@@ -705,8 +718,10 @@ class MainWindow(QMainWindow):
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.mousePressEvent = lambda event, n=index: self.row_clicked(event, n)
             layout = QHBoxLayout(row)
-            layout.setContentsMargins(12, 8, 10, 8)
-            layout.setSpacing(7)
+            row.setMinimumHeight(64)
+            row.setMaximumHeight(64)
+            layout.setContentsMargins(10, 8, 10, 8)
+            layout.setSpacing(6)
 
             dot = label("●" if selected else "○", "serverDot")
             dot.setProperty("selected", selected)
@@ -720,28 +735,28 @@ class MainWindow(QMainWindow):
             name.setStyleSheet(
                 "font-weight:600;font-size:13px;color:%s;" %
                 ("#235dd9" if selected else "#263b59"))
-            name.setMaximumWidth(145)
+            name.setFixedWidth(138)
             row.server_title = name
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "small")
             sub.setStyleSheet("color:#8090a6;font-size:11px;")
-            sub.setMaximumWidth(145)
+            sub.setFixedWidth(138)
             text.addWidget(sub)
             layout.addLayout(text, 1)
 
             check = QCheckBox()
             check.setToolTip("仅勾选，不会切换或连接服务器")
-            check.setFixedWidth(18)
+            check.setFixedWidth(16)
             layout.addWidget(check)
             self.server_checks.append(check)
 
             gear = button("⚙", lambda _, n=index: self.edit_profile(n), "icon")
-            gear.setFixedSize(26, 26)
+            gear.setFixedSize(28, 28)
             gear.setToolTip("编辑服务器")
             layout.addWidget(gear)
 
             minus = button("−", lambda _, n=index: self.delete_profile(n), "icon")
-            minus.setFixedSize(26, 26)
+            minus.setFixedSize(28, 28)
             minus.setToolTip("删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
@@ -756,16 +771,27 @@ class MainWindow(QMainWindow):
         profile = dict(profile or default_profile())
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.resize(480, 560)
+        dialog.resize(520, 620)
         dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
-        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setContentsMargins(26, 22, 26, 20)
         outer.setSpacing(14)
+        heading = label(title, "dialogTitle")
+        outer.addWidget(heading)
+        subtitle = label("填写服务器连接信息。配置名称留空时会自动使用服务器 IP。", "dialogText")
+        subtitle.setWordWrap(True)
+        outer.addWidget(subtitle)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(11)
         form = QFormLayout()
+        form.setVerticalSpacing(10)
+        form.setHorizontalSpacing(14)
         inputs = {}
-
         fields = (
-            ("host", "服务器IP", profile.get("host") or ""),
+            ("host", "服务器 IP", profile.get("host") or ""),
             ("name", "配置名称", profile.get("name") or ""),
             ("ssh_user", "用户名", profile.get("ssh_user") or ""),
             ("password", "密码", unprotect_secret(profile.get("password"))),
@@ -777,14 +803,20 @@ class MainWindow(QMainWindow):
         )
         for key, caption, value in fields:
             edit = QLineEdit(str(value))
-            edit.setMinimumWidth(280)
+            edit.setMinimumWidth(300)
             if key == "name":
-                edit.setPlaceholderText("默认使用服务器IP")
+                edit.setPlaceholderText("默认使用服务器 IP")
             if key in ("password", "token"):
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             inputs[key] = edit
             form.addRow(caption, edit)
-
+        card_layout.addLayout(form)
+        save_box = QCheckBox("保存密码和团队口令")
+        save_box.setChecked(bool(profile.get("save_credentials", False)))
+        card_layout.addWidget(save_box)
+        hint = label("密码和团队口令只在勾选保存时写入本机配置。", "dialogText")
+        card_layout.addWidget(hint)
+        outer.addWidget(card)
         auto_host = {"value": ""}
         def host_changed(text):
             value = text.strip()
@@ -793,21 +825,12 @@ class MainWindow(QMainWindow):
                 inputs["name"].setText(value)
                 auto_host["value"] = value
         inputs["host"].textEdited.connect(host_changed)
-        outer.addLayout(form)
-
-        save_box = QCheckBox("保存密码和团队口令")
-        save_box.setChecked(bool(profile.get("save_credentials", False)))
-        outer.addWidget(save_box)
-        hint = label("配置名称留空时自动使用服务器IP。密码和团队口令只在勾选保存时写入本机配置。", "small")
-        hint.setWordWrap(True)
-        outer.addWidget(hint)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        outer.addWidget(buttons)
-        if not dialog.exec():
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        footer.addWidget(button("保存", lambda: dialog.done(1), "primary"))
+        outer.addLayout(footer)
+        if dialog.exec() != 1:
             return None
         data = {key: edit.text() if key in ("password", "token") else edit.text().strip()
                 for key, edit in inputs.items()}
@@ -817,10 +840,10 @@ class MainWindow(QMainWindow):
             if not (0 < data["ssh_port"] < 65536 and 0 < data["api_port"] < 65536):
                 raise ValueError
         except ValueError:
-            QMessageBox.warning(self, "服务器连接", "端口必须是 1 到 65535 的整数。")
+            self.confirm("端口格式错误", "端口必须是 1 到 65535 的整数。")
             return None
         if not data["host"]:
-            QMessageBox.warning(self, "服务器连接", "服务器IP不能为空。")
+            self.confirm("信息不完整", "服务器 IP 不能为空。")
             return None
         data["name"] = data["name"] or data["host"]
         data["save_credentials"] = save_box.isChecked()
@@ -966,24 +989,33 @@ class MainWindow(QMainWindow):
     def ask_close_action(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("关闭 ADB Team")
+        dialog.resize(460, 300)
+        dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
-        text = label("关闭窗口后要如何处理正在运行的 ADB 转发？", "title")
-        text.setWordWrap(True)
-        outer.addWidget(text)
-        hint = label("后台运行会保留当前登录和转发；退出客户端会结束当前转发。", "small")
-        hint.setWordWrap(True)
-        outer.addWidget(hint)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(14)
+        title = label("关闭 ADB Team", "dialogTitle")
+        outer.addWidget(title)
+        description = label("当前 ADB 转发仍在运行。请选择关闭后的处理方式。", "dialogText")
+        description.setWordWrap(True)
+        outer.addWidget(description)
+        choices = QFrame()
+        choices.setObjectName("dialogCard")
+        choices_layout = QVBoxLayout(choices)
+        choices_layout.setContentsMargins(14, 12, 14, 12)
+        choices_layout.setSpacing(8)
+        background = button("后台运行（保留当前转发）", lambda: dialog.done(1), "choice")
+        exit_button = button("退出客户端（结束当前转发）", lambda: dialog.done(2), "choiceDanger")
+        choices_layout.addWidget(background)
+        choices_layout.addWidget(exit_button)
+        outer.addWidget(choices)
         remember = QCheckBox("以后不再询问，按本次选择处理")
+        remember.setStyleSheet("QCheckBox{color:#52647d;font-size:12px;}")
         outer.addWidget(remember)
-        buttons = QHBoxLayout()
-        cancel = button("取消", dialog.reject)
-        background = button("后台运行", lambda: dialog.done(1))
-        exit_button = button("退出客户端", lambda: dialog.done(2), "danger")
-        buttons.addStretch()
-        buttons.addWidget(cancel)
-        buttons.addWidget(background)
-        buttons.addWidget(exit_button)
-        outer.addLayout(buttons)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        outer.addLayout(footer)
         result = dialog.exec()
         if result in (1, 2):
             action = "background" if result == 1 else "exit"
@@ -994,36 +1026,49 @@ class MainWindow(QMainWindow):
     def settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("ADB Team 设置")
-        dialog.resize(460, 430)
+        dialog.resize(500, 450)
         dialog.setStyleSheet(STYLE)
-        form = QFormLayout(dialog)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(26, 22, 26, 20)
+        outer.setSpacing(14)
+        outer.addWidget(label("ADB Team 设置", "dialogTitle"))
+        description = label("管理后台运行、设备检测和关闭行为。", "dialogText")
+        outer.addWidget(description)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(10)
+        interval_row = QHBoxLayout()
+        interval_row.addWidget(label("无设备检查间隔", "stripTitle"))
         interval = QLineEdit(str(self.options["device_interval"]))
-        form.addRow("无设备检查间隔（秒）", interval)
+        interval.setFixedWidth(100)
+        interval_row.addWidget(interval)
+        interval_row.addWidget(label("秒", "dialogText"))
+        interval_row.addStretch()
+        card_layout.addLayout(interval_row)
         checks = {}
-        for key, text in (
-            ("start_with_windows", "开机自动启动"),
-            ("auto_connect", "启动时自动连接"),
-            ("device_notifications", "设备插拔通知"),
-            ("stop_when_empty", "无在线设备时停止转发"),
-        ):
+        for key, text in (("start_with_windows", "开机自动启动"), ("auto_connect", "启动时自动连接"), ("device_notifications", "设备插拔通知"), ("stop_when_empty", "无在线设备时停止转发")):
             box = QCheckBox(text)
             box.setChecked(bool(self.options.get(key)))
             checks[key] = box
-            form.addRow(box)
+            card_layout.addWidget(box)
         reset_close = QCheckBox("关闭窗口时重新询问")
         reset_close.setChecked(self.options.get("close_action", "ask") == "ask")
-        form.addRow(reset_close)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        if not dialog.exec():
+        card_layout.addWidget(reset_close)
+        outer.addWidget(card)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        footer.addWidget(button("保存设置", lambda: dialog.done(1), "primary"))
+        outer.addLayout(footer)
+        if dialog.exec() != 1:
             return
         try:
             new_interval = max(5, int(interval.text().strip() or DEFAULT_INTERVAL))
         except ValueError:
-            QMessageBox.warning(self, "设置", "检查间隔必须是至少 5 秒的整数。")
+            self.confirm("设置格式错误", "检查间隔必须是至少 5 秒的整数。")
             return
         for key, box in checks.items():
             self.options[key] = box.isChecked()
@@ -1031,10 +1076,9 @@ class MainWindow(QMainWindow):
         if reset_close.isChecked():
             self.options["close_action"] = "ask"
         if not set_startup(bool(self.options["start_with_windows"])):
-            QMessageBox.warning(self, "设置", "无法更新 Windows 开机自启设置。")
+            self.confirm("设置保存失败", "无法更新 Windows 开机自启设置。")
         save_config(self.cfg, CONFIG)
         self.timer.setInterval(new_interval * 1000)
-
 
     def note(self, msg, error=False):
         self.notice.setText(msg)
@@ -1077,16 +1121,26 @@ class MainWindow(QMainWindow):
                 self.note("已取消登录")
 
     def confirm(self, title, text):
-        box = QMessageBox(self)
-        box.setWindowTitle(title)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(text)
-        box.setIcon(QMessageBox.Icon.Warning)
-        accept = box.addButton("确认", QMessageBox.ButtonRole.AcceptRole)
-        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(cancel)
-        box.exec()
-        return box.clickedButton() is accept
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(430, 270)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+        outer.addWidget(label(title, "dialogTitle"))
+        message = label(text, "dialogText")
+        message.setWordWrap(True)
+        outer.addWidget(message)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        cancel = button("取消", dialog.reject, "ghostSmall")
+        accept = button("确认", lambda: dialog.done(1), "dangerSmall")
+        footer.addWidget(cancel)
+        footer.addWidget(accept)
+        outer.addLayout(footer)
+        return dialog.exec() == 1
 
     def toggle(self):
         if not self.cfg.get("servers"):
