@@ -297,6 +297,28 @@ adb -H 127.0.0.1 -P 5031 devices -l
 
 只在双方明确沟通后使用。被接管后的旧客户端不能自动抢回原端口。
 
+## 定时自动关闭
+
+服务端默认每 2 小时检查一次。检查时如果所有 ADB 端口都空闲，则自动停止服务；如果仍有任何端口被占用，则本次检查跳过。
+
+```bash
+# 默认每 2 小时检查
+python3 team_server.py
+
+# 改成每 30 分钟检查
+python3 team_server.py --auto-stop-after 1800
+
+# 关闭自动关闭
+python3 team_server.py --auto-stop-after 0
+```
+
+后台服务修改参数后需要重启：
+
+```bash
+python3 team_service.py restart --auto-stop-after 1800
+python3 team_service.py restart --auto-stop-after 0
+```
+
 ## 动态端口池
 
 默认启动时只监听 3 个端口。使用率达到 70% 时扩容当前容量的 50%，最多使用 `--ports` 中配置的全部候选端口。

@@ -80,6 +80,8 @@ def start(args):
     print("ADB Team started (pid %s)" % process.pid)
     print("View status: python3 team_service.py status")
     print("Stop service: python3 team_service.py stop")
+    print("Auto-stop: default 7200 seconds; disable: --auto-stop-after 0")
+    print("Change interval: python3 team_service.py restart --auto-stop-after 1800")
     print("Log: %s" % LOG_FILE)
     return 0
 

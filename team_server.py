@@ -727,6 +727,8 @@ def main():
         LOG.info("自动关闭已开启：每隔 %s 秒检查一次，全部端口空闲时停止服务", server.auto_stop_after)
     else:
         LOG.info("自动关闭未开启")
+    LOG.info("自动关闭设置参数：--auto-stop-after 秒数；0 关闭；不填写默认 7200 秒（2 小时）")
+    LOG.info("示例：python3 team_service.py restart --auto-stop-after 1800；关闭：python3 team_service.py restart --auto-stop-after 0")
     blocked = server.pool.status()["pool"]["occupied_by_other"]
     if blocked:
         LOG.warning("以下端口被外部程序占用，等待释放：%s", blocked)
