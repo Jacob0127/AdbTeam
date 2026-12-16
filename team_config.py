@@ -88,6 +88,7 @@ def default_options():
         "stop_when_empty": False,
         "device_interval": DEFAULT_INTERVAL,
         "save_password": False,
+        "close_action": "ask",
     }
 
 

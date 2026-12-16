@@ -666,6 +666,16 @@ class MainWindow(QMainWindow):
         if self.tray and self.options.get("device_notifications"):
             self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 4000)
 
+    def close_to_background(self):
+        save_config(self.cfg, CONFIG)
+        self.hide()
+        if self.tray and not self.notified_to_tray:
+            self.tray.showMessage(
+                "ADB Team 已留在后台",
+                "转发会继续运行。右键托盘图标可打开设置或退出。",
+                QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.notified_to_tray = True
+
     def quit_app(self):
         self.closing = True
         if self.worker:
@@ -674,6 +684,39 @@ class MainWindow(QMainWindow):
         if self.tray:
             self.tray.hide()
         QApplication.instance().quit()
+
+    def remember_close_action(self, action, remember):
+        if remember:
+            self.options["close_action"] = action
+            save_config(self.cfg, CONFIG)
+
+    def ask_close_action(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("关闭 ADB Team")
+        outer = QVBoxLayout(dialog)
+        text = label("关闭窗口后要如何处理正在运行的 ADB 转发？", "title")
+        text.setWordWrap(True)
+        outer.addWidget(text)
+        hint = label("后台运行会保留当前登录和转发；退出客户端会结束当前转发。", "small")
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+        remember = QCheckBox("以后不再询问，按本次选择处理")
+        outer.addWidget(remember)
+        buttons = QHBoxLayout()
+        cancel = button("取消", dialog.reject)
+        background = button("后台运行", lambda: dialog.done(1))
+        exit_button = button("退出客户端", lambda: dialog.done(2), "danger")
+        buttons.addStretch()
+        buttons.addWidget(cancel)
+        buttons.addWidget(background)
+        buttons.addWidget(exit_button)
+        outer.addLayout(buttons)
+        result = dialog.exec()
+        if result in (1, 2):
+            action = "background" if result == 1 else "exit"
+            self.remember_close_action(action, remember.isChecked())
+            return action
+        return "cancel"
 
     def settings(self):
         dialog = QDialog(self)
@@ -692,6 +735,9 @@ class MainWindow(QMainWindow):
             box.setChecked(bool(self.options.get(key)))
             checks[key] = box
             form.addRow(box)
+        reset_close = QCheckBox("关闭窗口时重新询问")
+        reset_close.setChecked(self.options.get("close_action", "ask") == "ask")
+        form.addRow(reset_close)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                    QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -707,10 +753,13 @@ class MainWindow(QMainWindow):
         for key, box in checks.items():
             self.options[key] = box.isChecked()
         self.options["device_interval"] = new_interval
+        if reset_close.isChecked():
+            self.options["close_action"] = "ask"
         if not set_startup(bool(self.options["start_with_windows"])):
             QMessageBox.warning(self, "设置", "无法更新 Windows 开机自启设置。")
         save_config(self.cfg, CONFIG)
         self.timer.setInterval(new_interval * 1000)
+
 
     def note(self, msg, error=False):
         self.notice.setText(msg)
@@ -932,13 +981,17 @@ class MainWindow(QMainWindow):
         if getattr(self, "closing", False):
             event.accept()
             return
-        save_config(self.cfg, CONFIG)
-        self.hide()
-        event.ignore()
-        if self.tray and not self.notified_to_tray:
-            self.tray.showMessage("ADB Team 已留在后台", "转发会继续运行。右键托盘图标可打开设置或退出。",
-                                  QSystemTrayIcon.MessageIcon.Information, 4000)
-            self.notified_to_tray = True
+        action = self.options.get("close_action", "ask")
+        if action == "ask":
+            action = self.ask_close_action()
+        if action == "background":
+            event.ignore()
+            self.close_to_background()
+        elif action == "exit":
+            event.ignore()
+            self.quit_app()
+        else:
+            event.ignore()
 
 
 def main():
