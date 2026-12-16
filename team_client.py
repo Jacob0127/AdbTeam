@@ -135,38 +135,253 @@ class Worker(threading.Thread):
             self.signals.done.emit()
 
 
+
 STYLE = """
-QWidget {font:14px 'Microsoft YaHei UI'; color:#1b304c;}
-QMainWindow, QWidget#root {background:#f3f6fb;}
-QFrame#card {background:white; border:1px solid #dce4ef; border-radius:12px;}
-QLabel {background:transparent; border:0;}
-QLabel#brand {font-size:23px;font-weight:700;color:#152e55;}
-QLabel#title {font-size:18px;font-weight:700;}
-QLabel#small {color:#61748e;font-size:13px;}
-QLabel#mono {font:15px Consolas; color:#234d90;}
-QLineEdit {border:1px solid #cfd9e7;background:#fcfdff;padding:7px 9px;border-radius:6px;}
-QLineEdit:focus {border-color:#2265da;background:white;}
-QLineEdit:disabled {background:#f2f5f9;color:#61748e;}
-QPushButton {background:white;border:1px solid #cdd9e9;border-radius:6px;padding:7px 12px;}
-QPushButton:hover {background:#f0f6ff;border-color:#83a9ea;color:#1952b9;}
-QPushButton#primary {background:#235dd9;border-color:#235dd9;color:white;font-weight:600;}
-QPushButton#primary:hover {background:#184dbf;}
-QPushButton#free {color:#1956c8;background:#eaf2ff;border:none;padding:4px 12px;}
-QPushButton#free:hover {background:#dce9ff;}
-QPushButton#danger {color:#ae4716;background:#fff2e9;border:none;padding:4px 10px;}
-QPushButton#danger:hover {background:#ffdfc9;}
-QPushButton#text {border:none;color:#275bc5;padding:4px;}
+QWidget {
+    font:13px 'Microsoft YaHei UI';
+    color:#29364d;
+}
+QMainWindow, QWidget#root {
+    background:#eef2f7;
+}
+QWidget#shell {
+    background:#f2f5f9;
+}
+QFrame#sidebar {
+    background:#ffffff;
+    border-right:1px solid #dfe5ed;
+}
+QWidget#content {
+    background:#f2f5f9;
+}
+QFrame#board {
+    background:#ffffff;
+    border:1px solid #dfe6ef;
+    border-radius:12px;
+}
+QFrame#deviceStrip {
+    background:#ffffff;
+    border:1px solid #e0e7f0;
+    border-radius:10px;
+}
+QFrame#statusPill {
+    background:#ffffff;
+    border:1px solid #dfe6ef;
+    border-radius:15px;
+}
+QFrame#commandBar {
+    background:#ffffff;
+    border:1px solid #dfe6ef;
+    border-radius:10px;
+}
+QLabel#pageTitle {font-size:24px;font-weight:700;color:#1c2d48;}
+QLabel#pageSubtitle {font-size:12px;color:#7b899d;}
+QLabel#sectionTitle {font-size:13px;font-weight:700;color:#40516b;}
+QLabel#boardTitle {font-size:16px;font-weight:700;color:#263958;}
+QLabel#boardInfo {font-size:12px;color:#7b899d;}
+QLabel#stripTitle {font-size:12px;font-weight:700;color:#4c5e77;}
+QLabel#stripText {font-size:12px;color:#718198;}
+QLabel#stateText {font-size:12px;color:#53657d;}
+QLabel#stateDot, QLabel#deviceDot {color:#2f6fde;font-size:12px;}
+QLabel#commandTitle {font-size:13px;font-weight:700;color:#40516b;}
+QLabel#commandInfo {font-size:12px;color:#8794a6;}
+QLabel#emptyState {font-size:13px;color:#8b98aa;}
+QLabel#sidebarHint {font-size:12px;color:#8492a5;}
+QLabel#sidebarLabel {font-size:11px;color:#8996a7;}
+QPushButton#ghostSmall {background:transparent;border:1px solid transparent;color:#5d6f87;padding:5px 8px;}
+QPushButton#ghostSmall:hover {background:#eef4fb;border-color:#dae5f2;}
+QPushButton#secondary {background:#eef4ff;border:1px solid #d9e7ff;color:#2865cb;padding:7px 12px;}
+QPushButton#sidebarButton {background:#f5f8fc;border:1px solid #e1e8f1;color:#52657f;padding:8px 12px;}
+QPushButton#dangerSmall {background:#fff4f0;border:1px solid #ffe2d8;color:#b65339;padding:5px 10px;}
+QFrame#card {
+    background:#ffffff;
+    border:1px solid #dfe6ef;
+    border-radius:12px;
+}
+QFrame#card:hover {
+    border-color:#d8e0ec;
+}
+QLabel {
+    background:transparent;
+    border:0;
+}
+QLabel#brand {
+    font-size:24px;
+    font-weight:700;
+    color:#172b4d;
+}
+QLabel#title {
+    font-size:17px;
+    font-weight:700;
+    color:#263958;
+}
+QLabel#small {
+    color:#687a93;
+    font-size:13px;
+}
+QLabel#mono {
+    font:14px Consolas;
+    color:#285ecc;
+    background:#f3f7ff;
+    border:1px solid #e4edff;
+    border-radius:8px;
+    padding:7px 10px;
+}
+QLineEdit {
+    border:1px solid #d6deea;
+    background:#fbfcfe;
+    padding:8px 10px;
+    border-radius:8px;
+    selection-background-color:#2f6fde;
+}
+QLineEdit:focus {
+    border-color:#4a83e8;
+    background:#ffffff;
+}
+QLineEdit:disabled {
+    background:#f0f3f7;
+    color:#8997aa;
+}
+QPushButton {
+    background:#ffffff;
+    border:1px solid #d4deeb;
+    border-radius:8px;
+    padding:8px 13px;
+    color:#344966;
+}
+QPushButton:hover {
+    background:#f5f9ff;
+    border-color:#8eb1e8;
+    color:#2459b3;
+}
+QPushButton:pressed {
+    background:#eaf2ff;
+}
+QPushButton#primary {
+    background:#2f6fde;
+    border-color:#2f6fde;
+    color:#ffffff;
+    font-weight:600;
+    padding:9px 14px;
+}
+QPushButton#primary:hover {
+    background:#255fc4;
+    border-color:#255fc4;
+}
+QPushButton#free {
+    color:#2466c4;
+    background:#edf4ff;
+    border:1px solid #dce9ff;
+    padding:5px 12px;
+}
+QPushButton#free:hover {
+    background:#e0ecff;
+}
+QPushButton#danger {
+    color:#b54d35;
+    background:#fff3ef;
+    border:1px solid #ffe1d8;
+    padding:5px 10px;
+}
+QPushButton#danger:hover {
+    background:#ffe8e1;
+}
+QPushButton#icon {
+    border:1px solid #dbe3ee;
+    background:#ffffff;
+    color:#49607c;
+    border-radius:8px;
+    padding:4px;
+    min-width:24px;
+    min-height:24px;
+}
+QPushButton#icon:hover {
+    background:#eef5ff;
+    border-color:#9cbbe9;
+    color:#2f6fde;
+}
+QPushButton#text {
+    border:none;
+    background:transparent;
+    color:#2f69d0;
+    padding:5px 6px;
+}
+QPushButton#text:hover {
+    background:#edf4ff;
+}
 QPushButton:disabled, QPushButton#primary:disabled, QPushButton#free:disabled,
-QPushButton#danger:disabled, QPushButton#text:disabled {background:#f1f4f8;color:#92a2b7;border-color:#e3eaf3;}
-QTableWidget {border:none;background:white;outline:none;gridline-color:#edf1f7;font-size:13px;}
-QTableWidget::item {border-bottom:1px solid #ecf0f6;padding:0px 4px;}
-QHeaderView::section {color:#63758b;background:#f2f5fa;font-size:13px;
-    font-weight:600;border:none;padding:8px 4px;}
-QToolTip { background:#163055;color:white;padding:4px;border:none;}
-QFrame#serverRow{background:#f8faff;border:1px solid #e0e7f1;border-radius:7px;}
-QFrame#serverRow[selected="true"]{background:#eaf2ff;border:1px solid #77a4ef;}
-QLabel#serverDot{font-size:16px;color:#9aa9bd;}
-QLabel#serverDot[selected="true"]{color:#235dd9;}
+QPushButton#danger:disabled, QPushButton#text:disabled {
+    background:#f1f4f8;
+    color:#9aa8ba;
+    border-color:#e7ecf3;
+}
+QTableWidget {
+    border:none;
+    background:#ffffff;
+    alternate-background-color:#fbfcff;
+    outline:none;
+    gridline-color:transparent;
+    font-size:13px;
+}
+QTableWidget::item {
+    border-bottom:1px solid #eef2f7;
+    padding:4px;
+}
+QHeaderView::section {
+    color:#718198;
+    background:#f5f8fc;
+    font-size:12px;
+    font-weight:600;
+    border:none;
+    border-bottom:1px solid #e8edf4;
+    padding:9px 5px;
+}
+QScrollArea {
+    border:none;
+    background:transparent;
+}
+QScrollBar:vertical {
+    background:transparent;
+    width:8px;
+    margin:2px 0;
+}
+QScrollBar::handle:vertical {
+    background:#cbd5e3;
+    min-height:32px;
+    border-radius:4px;
+}
+QScrollBar::handle:vertical:hover {
+    background:#aab9cd;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height:0;
+}
+QToolTip {
+    background:#1d2d46;
+    color:#ffffff;
+    padding:5px;
+    border:none;
+}
+QFrame#serverRow {
+    background:#ffffff;
+    border:1px solid #e7ebf2;
+    border-radius:9px;
+}
+QFrame#serverRow:hover {
+    background:#fafdff;
+    border-color:#cbd9ec;
+}
+QFrame#serverRow[selected="true"] {
+    background:#edf4ff;
+    border:1px solid #91b5ee;
+}
+QLabel#serverDot {
+    font-size:17px;
+    color:#b5c0cf;
+}
+QLabel#serverDot[selected="true"] {
+    color:#2f6fde;
+}
 """
 
 
@@ -220,7 +435,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("ADB Team  ·  多人设备转发")
         self.setWindowIcon(badge_icon())
-        self.resize(1150, 784)
+        self.resize(1180, 800)
         self.setMinimumSize(970, 650)
         self.setStyleSheet(STYLE)
         self.worker = None
@@ -263,124 +478,174 @@ class MainWindow(QMainWindow):
         root.setObjectName("root")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(22, 16, 22, 16)
-        outer.setSpacing(12)
-        top = QHBoxLayout()
-        icon = label("")
-        icon.setPixmap(self.windowIcon().pixmap(35, 35))
-        top.addWidget(icon)
-        top.addSpacing(4)
-        top.addWidget(label("ADB Team", "brand"))
-        top.addSpacing(8)
-        top.addWidget(label("多人设备转发", "small"))
-        top.addStretch()
-        self.state = label("●   未登录", "small")
-        top.addWidget(self.state)
-        outer.addLayout(top)
-        main = QHBoxLayout()
-        main.setSpacing(16)
-        outer.addLayout(main, 1)
-        left = card(main)
-        left.parentWidget().setFixedWidth(380)
-        left.addWidget(label("服务器连接", "title"))
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        header = QHBoxLayout()
-        header.addWidget(label("已保存的服务器", "small"))
-        header.addStretch()
-        plus = button("+", self.new_profile, "text")
+        shell = QWidget()
+        shell.setObjectName("shell")
+        columns = QHBoxLayout(shell)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(0)
+        outer.addWidget(shell)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(330)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(18, 20, 18, 18)
+        side.setSpacing(13)
+        columns.addWidget(sidebar)
+
+        brand = QHBoxLayout()
+        icon = label("")
+        icon.setPixmap(self.windowIcon().pixmap(34, 34))
+        brand.addWidget(icon)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand_text.addWidget(label("ADB Team", "brand"))
+        brand_text.addWidget(label("多人设备转发", "sidebarHint"))
+        brand.addLayout(brand_text)
+        brand.addStretch()
+        side.addLayout(brand)
+
+        section = QHBoxLayout()
+        section.addWidget(label("服务器", "sectionTitle"))
+        section.addStretch()
+        plus = button("+", self.new_profile, "icon")
         plus.setToolTip("新增服务器连接")
-        header.addWidget(plus)
-        self.batch_delete = button("−", self.delete_selected_profiles, "text")
+        section.addWidget(plus)
+        self.batch_delete = button("−", self.delete_selected_profiles, "icon")
         self.batch_delete.setToolTip("删除勾选的服务器")
-        header.addWidget(self.batch_delete)
-        left.addLayout(header)
+        section.addWidget(self.batch_delete)
+        side.addLayout(section)
 
         self.server_scroll = QScrollArea()
+        self.server_scroll.setObjectName("serverScroll")
         self.server_scroll.setWidgetResizable(True)
         self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.server_scroll.setMaximumHeight(260)
-        self.server_scroll.setMinimumHeight(130)
+        self.server_scroll.setMinimumHeight(140)
         self.server_host = QWidget()
         self.server_rows = QVBoxLayout(self.server_host)
-        self.server_rows.setContentsMargins(0, 0, 0, 0)
-        self.server_rows.setSpacing(4)
+        self.server_rows.setContentsMargins(0, 0, 1, 0)
+        self.server_rows.setSpacing(8)
         self.server_rows.addStretch()
         self.server_scroll.setWidget(self.server_host)
-        left.addWidget(self.server_scroll)
-        self.server_summary = label("选择一行使用服务器；勾选后可批量删除", "small")
+        side.addWidget(self.server_scroll, 1)
+        self.server_summary = label("", "sidebarHint")
         self.server_summary.setWordWrap(True)
-        left.addWidget(self.server_summary)
+        side.addWidget(self.server_summary)
 
         self.username = QLineEdit(current_username())
         self.username.setReadOnly(True)
         self.username.setEnabled(False)
-        left.addWidget(label("显示名（本机用户名，不可修改）", "small"))
-        left.addWidget(self.username)
+        self.username.setToolTip("来自当前 Windows 用户")
+        side.addWidget(label("本机用户", "sidebarLabel"))
+        side.addWidget(self.username)
 
-        self.advanced = button("后台与连接设置", self.settings, "text")
-        left.addWidget(self.advanced)
         self.enter = button("登录并查看端口", self.toggle, "primary")
-        left.addWidget(self.enter)
-        left.addStretch()
+        self.enter.setMinimumHeight(40)
+        side.addWidget(self.enter)
+        self.advanced = button("设置", self.settings, "sidebarButton")
+        side.addWidget(self.advanced)
 
-        sub = QHBoxLayout()
-        sub.addWidget(label("本机设备", "title"))
-        sub.addStretch()
-        sub.addWidget(button("刷新", self.check_devices, "text"))
-        left.addLayout(sub)
-        self.device = label("正在检测…", "small")
-        self.device.setMaximumWidth(276)
+        content = QWidget()
+        content.setObjectName("content")
+        body = QVBoxLayout(content)
+        body.setContentsMargins(28, 22, 28, 24)
+        body.setSpacing(18)
+        columns.addWidget(content, 1)
+
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(label("设备端口", "pageTitle"))
+        heading.addWidget(label("查看并使用团队成员共享的 Android 设备连接", "pageSubtitle"))
+        header.addLayout(heading)
+        header.addStretch()
+        pill = QFrame()
+        pill.setObjectName("statusPill")
+        pill_layout = QHBoxLayout(pill)
+        pill_layout.setContentsMargins(11, 6, 11, 6)
+        pill_layout.setSpacing(6)
+        pill_layout.addWidget(label("●", "stateDot"))
+        self.state = label("未登录", "stateText")
+        pill_layout.addWidget(self.state)
+        header.addWidget(pill)
+        body.addLayout(header)
+
+        strip = QFrame()
+        strip.setObjectName("deviceStrip")
+        strip_layout = QHBoxLayout(strip)
+        strip_layout.setContentsMargins(14, 10, 12, 10)
+        strip_layout.addWidget(label("●", "deviceDot"))
+        strip_copy = QVBoxLayout()
+        strip_copy.setSpacing(1)
+        strip_copy.addWidget(label("本机设备", "stripTitle"))
+        self.device = label("正在检测…", "stripText")
         self.device.setWordWrap(True)
-        self.device.setMaximumHeight(52)
-        left.addWidget(self.device)
-        left.addWidget(label("转发后可访问本机全部 ADB 设备", "small"))
+        strip_copy.addWidget(self.device)
+        strip_layout.addLayout(strip_copy, 1)
+        strip_layout.addWidget(button("刷新", self.check_devices, "ghostSmall"))
+        body.addWidget(strip)
 
-        right = QVBoxLayout()
-        main.addLayout(right, 1)
-        right.setSpacing(12)
-        board = card(right, 1)
-        bar = QHBoxLayout()
-        bar.addWidget(label("服务器端口", "title"))
-        self.summary = label("登录后自动刷新", "small")
-        bar.addSpacing(6)
-        bar.addWidget(self.summary)
-        bar.addStretch()
-        self.refresh = button("刷新", lambda: self.send("refresh"))
-        self.auto = button("自动分配空闲端口", lambda: self.connect_port(None), "primary")
-        bar.addWidget(self.refresh)
-        bar.addWidget(self.auto)
-        board.addLayout(bar)
+        board = QFrame()
+        board.setObjectName("board")
+        board_layout = QVBoxLayout(board)
+        board_layout.setContentsMargins(0, 0, 0, 0)
+        board_layout.setSpacing(0)
+        board_header = QHBoxLayout()
+        board_header.setContentsMargins(18, 15, 18, 12)
+        board_header.addWidget(label("可用连接", "boardTitle"))
+        board_header.addSpacing(10)
+        self.summary = label("登录后自动刷新", "boardInfo")
+        board_header.addWidget(self.summary)
+        board_header.addStretch()
+        self.refresh = button("刷新", lambda: self.send("refresh"), "ghostSmall")
+        self.auto = button("自动分配", lambda: self.connect_port(None), "secondary")
+        board_header.addWidget(self.refresh)
+        board_header.addWidget(self.auto)
+        board_layout.addLayout(board_header)
+
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["端口", "状态", "使用人", "计算机", "设备序列号", "操作"])
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for i, width in [(0, 65), (1, 90), (5, 112)]:
-            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
+        table_header = self.table.horizontalHeader()
+        table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for i, width in [(0, 76), (1, 100), (5, 126)]:
+            table_header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(i, width)
-        board.addWidget(self.table, 1)
-        self.empty = label("登录服务器后，这里会显示端口和使用人", "small")
+        board_layout.addWidget(self.table, 1)
+        self.empty = label("登录服务器后，这里会显示可用端口和使用人", "emptyState")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box = QVBoxLayout(self.table.viewport())
-        box.addWidget(self.empty)
-        command = card(right)
-        line = QHBoxLayout()
-        self.cmd = label("", "mono")
+        empty_box = QVBoxLayout(self.table.viewport())
+        empty_box.addWidget(self.empty)
+        body.addWidget(board, 1)
+
+        command = QFrame()
+        command.setObjectName("commandBar")
+        command_layout = QVBoxLayout(command)
+        command_layout.setContentsMargins(16, 12, 12, 12)
+        command_layout.setSpacing(8)
+        command_top = QHBoxLayout()
+        command_top.addWidget(label("服务器命令", "commandTitle"))
+        command_top.addStretch()
+        self.copy = button("复制命令", self.copy_cmd, "ghostSmall")
+        self.drop = button("断开转发", self.release, "dangerSmall")
+        command_top.addWidget(self.copy)
+        command_top.addWidget(self.drop)
+        command_layout.addLayout(command_top)
+        self.cmd = label("", "command")
         self.cmd.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        line.addWidget(self.cmd, 1)
-        self.copy = button("复制命令", self.copy_cmd)
-        self.drop = button("断开转发", self.release)
-        line.addWidget(self.copy)
-        line.addWidget(self.drop)
-        command.addLayout(line)
-        self.notice = label("关闭窗口后会留在系统托盘；右键托盘图标可打开设置或退出。", "small")
+        command_layout.addWidget(self.cmd)
+        self.notice = label("关闭窗口后可选择在后台继续运行。", "commandInfo")
         self.notice.setWordWrap(True)
-        self.notice.setMaximumHeight(54)
-        command.addWidget(self.notice)
+        command_layout.addWidget(self.notice)
+        body.addWidget(command)
 
     def current_profile(self):
         servers = self.cfg.get("servers", [])
@@ -440,8 +705,8 @@ class MainWindow(QMainWindow):
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.mousePressEvent = lambda event, n=index: self.row_clicked(event, n)
             layout = QHBoxLayout(row)
-            layout.setContentsMargins(7, 5, 5, 5)
-            layout.setSpacing(5)
+            layout.setContentsMargins(12, 8, 10, 8)
+            layout.setSpacing(7)
 
             dot = label("●" if selected else "○", "serverDot")
             dot.setProperty("selected", selected)
@@ -455,28 +720,28 @@ class MainWindow(QMainWindow):
             name.setStyleSheet(
                 "font-weight:600;font-size:13px;color:%s;" %
                 ("#235dd9" if selected else "#263b59"))
-            name.setMaximumWidth(205)
+            name.setMaximumWidth(145)
             row.server_title = name
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "small")
             sub.setStyleSheet("color:#8090a6;font-size:11px;")
-            sub.setMaximumWidth(205)
+            sub.setMaximumWidth(145)
             text.addWidget(sub)
             layout.addLayout(text, 1)
 
             check = QCheckBox()
             check.setToolTip("仅勾选，不会切换或连接服务器")
-            check.setFixedWidth(20)
+            check.setFixedWidth(18)
             layout.addWidget(check)
             self.server_checks.append(check)
 
-            gear = button("⚙", lambda _, n=index: self.edit_profile(n), "text")
-            gear.setFixedSize(28, 28)
+            gear = button("⚙", lambda _, n=index: self.edit_profile(n), "icon")
+            gear.setFixedSize(26, 26)
             gear.setToolTip("编辑服务器")
             layout.addWidget(gear)
 
-            minus = button("−", lambda _, n=index: self.delete_profile(n), "text")
-            minus.setFixedSize(26, 28)
+            minus = button("−", lambda _, n=index: self.delete_profile(n), "icon")
+            minus.setFixedSize(26, 26)
             minus.setToolTip("删除服务器")
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
@@ -491,8 +756,11 @@ class MainWindow(QMainWindow):
         profile = dict(profile or default_profile())
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.resize(440, 520)
+        dialog.resize(480, 560)
+        dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setSpacing(14)
         form = QFormLayout()
         inputs = {}
 
@@ -638,6 +906,11 @@ class MainWindow(QMainWindow):
                                  len(self.cfg["servers"]) - 1)
                               if self.cfg["servers"] else -1)
         save_config(self.cfg, CONFIG)
+        count = len(self.cfg["servers"])
+        self.server_summary.setText(
+            "点击服务器行切换；复选框用于批量删除（共 %s 个）" % count
+            if count else "暂无服务器，请点击右上角 + 新增连接")
+        self.enter.setEnabled(bool(count))
         self.schedule_server_rows()
 
     def setup_tray(self):
@@ -720,7 +993,9 @@ class MainWindow(QMainWindow):
 
     def settings(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle("后台与连接设置")
+        dialog.setWindowTitle("ADB Team 设置")
+        dialog.resize(460, 430)
+        dialog.setStyleSheet(STYLE)
         form = QFormLayout(dialog)
         interval = QLineEdit(str(self.options["device_interval"]))
         form.addRow("无设备检查间隔（秒）", interval)
@@ -775,7 +1050,7 @@ class MainWindow(QMainWindow):
         self.snapshot = {}
         self.enter.setText("登录并查看端口")
         self.enter.setEnabled(True)
-        self.state.setText("●   未登录")
+        self.state.setText("未登录")
         self.summary.setText("登录后自动刷新")
         for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(True)
@@ -846,7 +1121,7 @@ class MainWindow(QMainWindow):
         for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(False)
         self.enter.setText("取消登录")
-        self.state.setText("●   登录中")
+        self.state.setText("登录中")
         self.note("正在通过 SSH 连接服务器…")
         self.worker = Worker(cfg, self.bridge)
         self.worker.start()
@@ -885,7 +1160,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 self.note("无法保存连接设置", True)
         self.snapshot = data
-        self.state.setText("●   已登录   /   " + cfg_host)
+        self.state.setText("已登录 · " + cfg_host)
         pool = data["pool"]
         self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
                              (pool["total"], pool["free"], pool["used"]))
@@ -915,8 +1190,8 @@ class MainWindow(QMainWindow):
             p = row["port"]
             owner = leases.get(p, {})
             state = "mine" if p == self.port and owner else row["state"]
-            title, color = {"free": ("空闲", "#06795f"), "used": ("使用中", "#995224"),
-                            "mine": ("我的转发", "#235dd9"), "occupied": ("外部占用", "#717e93")}[state]
+            title, color = {"free": ("空闲", "#19866d"), "used": ("使用中", "#c06a2c"),
+                            "mine": ("我的转发", "#2f6fde"), "occupied": ("外部占用", "#7b8799")}[state]
             for j, value in enumerate([str(p), title, owner.get("username"),
                                        owner.get("hostname"), owner.get("device_serial")]):
                 item = QTableWidgetItem(value or "—")
@@ -927,7 +1202,7 @@ class MainWindow(QMainWindow):
                     item.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 item.setForeground(QColor(color if j == 1 else "#203756" if value else "#b4bfcd"))
                 if state == "mine":
-                    item.setBackground(QColor("#edf4ff"))
+                    item.setBackground(QColor("#eef5ff"))
                 self.table.setItem(i, j, item)
             if state == "free":
                 action = button("连接", lambda _, n=p: self.connect_port(n), "free")
