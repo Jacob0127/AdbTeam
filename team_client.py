@@ -383,7 +383,9 @@ class MainWindow(QMainWindow):
         command.addWidget(self.notice)
 
     def current_profile(self):
-        return self.cfg["servers"][int(self.cfg["active"])]
+        servers = self.cfg.get("servers", [])
+        index = int(self.cfg.get("active", -1))
+        return servers[index] if 0 <= index < len(servers) else {}
 
     def profile_text(self, profile):
         return profile.get("name") or profile.get("host") or "新服务器"
@@ -429,7 +431,7 @@ class MainWindow(QMainWindow):
 
     def refresh_profiles(self):
         self.clear_server_rows()
-        active = int(self.cfg.get("active", 0))
+        active = int(self.cfg.get("active", -1))
         for index, profile in enumerate(self.cfg["servers"]):
             selected = index == active
             row = QFrame()
@@ -479,9 +481,11 @@ class MainWindow(QMainWindow):
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
             self.server_row_widgets.append(row)
+        count = len(self.cfg["servers"])
         self.server_summary.setText(
-            "点击服务器行切换；复选框用于批量删除（共 %s 个）" %
-            len(self.cfg["servers"]))
+            "点击服务器行切换；复选框用于批量删除（共 %s 个）" % count
+            if count else "暂无服务器，请点击右上角 + 新增连接")
+        self.enter.setEnabled(bool(count))
 
     def profile_dialog(self, profile=None, title="服务器连接"):
         profile = dict(profile or default_profile())
@@ -617,9 +621,7 @@ class MainWindow(QMainWindow):
         if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
             return
         del self.cfg["servers"][index]
-        if not self.cfg["servers"]:
-            self.cfg["servers"].append(default_profile())
-        self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1)
+        self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1) if self.cfg["servers"] else -1
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
 
@@ -632,9 +634,9 @@ class MainWindow(QMainWindow):
             return
         for index in reversed(indexes):
             del self.cfg["servers"][index]
-        if not self.cfg["servers"]:
-            self.cfg["servers"].append(default_profile())
-        self.cfg["active"] = min(int(self.cfg.get("active", 0)), len(self.cfg["servers"]) - 1)
+        self.cfg["active"] = (min(int(self.cfg.get("active", 0)),
+                                 len(self.cfg["servers"]) - 1)
+                              if self.cfg["servers"] else -1)
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
 
@@ -763,6 +765,10 @@ class MainWindow(QMainWindow):
         return box.clickedButton() is accept
 
     def toggle(self):
+        if not self.cfg.get("servers"):
+            self.note("尚未配置服务器，请点击 + 新增连接", True)
+            self.new_profile()
+            return
         if self.worker:
             self.worker.stop.set()
             self.enter.setEnabled(False)

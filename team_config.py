@@ -104,15 +104,15 @@ def normalize_config(raw):
         profile["fingerprint"] = keys.get(endpoint, "")
         raw = {"servers": [profile], "active": 0, "keys": keys}
     raw.setdefault("servers", [])
-    if not raw["servers"]:
-        raw["servers"].append(default_profile())
     raw.setdefault("keys", {})
     raw.setdefault("options", {})
     try:
         raw["active"] = int(raw.get("active", 0))
     except (TypeError, ValueError):
         raw["active"] = 0
-    if not 0 <= raw["active"] < len(raw["servers"]):
+    if not raw["servers"]:
+        raw["active"] = -1
+    elif not 0 <= raw["active"] < len(raw["servers"]):
         raw["active"] = 0
     for key, value in default_options().items():
         raw["options"].setdefault(key, value)
