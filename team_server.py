@@ -26,6 +26,7 @@ DEFAULT_SCALE_THRESHOLD = 70
 DEFAULT_SCALE_STEP = 50
 DEFAULT_SCALE_DOWN_AFTER = 300
 DEFAULT_SCALE_DOWN_USAGE = 30
+DEFAULT_AUTO_STOP_AFTER = 0
 MAX_LINE = 8192
 OPEN_TIMEOUT = 12
 HEARTBEAT_TIMEOUT = 25
@@ -524,7 +525,9 @@ class TeamHandler(BaseHTTPRequestHandler):
             return
         pool = self.server.pool
         if path == "/status":
-            self.reply(200, pool.status())
+            data = pool.status()
+            data["auto_stop_after"] = self.server.auto_stop_after
+            self.reply(200, data)
         elif path == "/events":
             with pool.lock:
                 events = list(pool.events)
@@ -609,19 +612,46 @@ class TeamServer(ThreadingMixIn, HTTPServer):
 
     def __init__(self, token, port=DEFAULT_CONTROL, ports=DEFAULT_PORTS, timeout=HEARTBEAT_TIMEOUT,
                  initial_ports=DEFAULT_INITIAL_PORTS, scale_threshold=DEFAULT_SCALE_THRESHOLD,
-                 scale_step=DEFAULT_SCALE_STEP, scale_down_after=DEFAULT_SCALE_DOWN_AFTER):
+                 scale_step=DEFAULT_SCALE_STEP, scale_down_after=DEFAULT_SCALE_DOWN_AFTER,
+                 auto_stop_after=DEFAULT_AUTO_STOP_AFTER):
         if not token or not all(32 < ord(c) < 127 for c in token) or len(token) > 256:
             raise ValueError("团队口令应为 1 到 256 个 ASCII 可见字符，不能包含空格")
         if (not ports or len(ports) != len(set(ports)) or 5037 in ports or port in ports
                 or not all(1 <= p <= 65535 for p in ports)):
             raise ValueError("端口列表必须非空，不能重复或使用 5037 和管理端口")
+        if auto_stop_after < 0:
+            raise ValueError("自动关闭间隔不能为负数")
         self.token = token
+        self.auto_stop_after = int(auto_stop_after)
+        self.auto_stop_event = threading.Event()
+        self.auto_stopped = threading.Event()
+        self.auto_stop_thread = None
         self.pool = PortPool(ports, timeout, initial_ports, scale_threshold,
                              scale_step, scale_down_after)
         super().__init__((LOOPBACK, port), TeamHandler)
         self.pool.start()
+        self.start_auto_stop()
+
+    def start_auto_stop(self):
+        if not self.auto_stop_after:
+            return
+        def watch():
+            while not self.auto_stop_event.wait(self.auto_stop_after):
+                with self.pool.lock:
+                    active = self.pool.active_ports()
+                    idle = (not self.pool.owners and not self.pool.waiting and
+                            all(port in self.pool.listeners for port in active))
+                if idle:
+                    LOG.info("自动关闭检查：所有端口均空闲，服务即将停止")
+                    self.auto_stopped.set()
+                    self.shutdown()
+                    return
+        self.auto_stop_thread = background(watch)
 
     def server_close(self):
+        self.auto_stop_event.set()
+        if self.auto_stop_thread and self.auto_stop_thread is not threading.current_thread():
+            self.auto_stop_thread.join(timeout=2)
         self.pool.close()
         super().server_close()
 
@@ -659,6 +689,8 @@ def main():
                         help="扩容增量百分比，默认 50")
     parser.add_argument("--scale-down-after", type=int, default=DEFAULT_SCALE_DOWN_AFTER,
                         help="低使用率持续多少秒后缩容，0 表示关闭，默认 300")
+    parser.add_argument("--auto-stop-after", type=int, default=DEFAULT_AUTO_STOP_AFTER,
+                        help="每隔多少秒检查一次；全部端口空闲时自动停止，0 表示关闭，默认 0")
     parser.add_argument("--token-file", type=Path, default=Path.home() / ".adb-team" / "token")
     parser.add_argument("--show-token", action="store_true", help="初始化或显示团队口令后退出")
     args = parser.parse_args()
@@ -673,11 +705,14 @@ def main():
             raise ValueError("管理端口无效")
         if not 1 <= args.initial_ports <= len(ports):
             raise ValueError("初始端口数量必须在 1 到候选端口总数之间")
+        if args.auto_stop_after < 0:
+            raise ValueError("自动关闭间隔不能为负数")
 
         server = TeamServer(token, args.port, ports, initial_ports=args.initial_ports,
                             scale_threshold=args.scale_threshold,
                             scale_step=args.scale_step,
-                            scale_down_after=args.scale_down_after)
+                            scale_down_after=args.scale_down_after,
+                            auto_stop_after=args.auto_stop_after)
     except (OSError, ValueError) as exc:
         parser.error("启动失败，请检查口令文件和端口配置：%s" % exc)
 
@@ -688,6 +723,10 @@ def main():
     LOG.info("团队口令：%s", token)
     LOG.info("停止服务：Ctrl+C；后台停止：python3 team_service.py stop；状态：python3 team_service.py status")
     LOG.info("后台管理：python3 team_service.py start | status | stop | restart")
+    if server.auto_stop_after:
+        LOG.info("自动关闭已开启：每隔 %s 秒检查一次，全部端口空闲时停止服务", server.auto_stop_after)
+    else:
+        LOG.info("自动关闭未开启")
     blocked = server.pool.status()["pool"]["occupied_by_other"]
     if blocked:
         LOG.warning("以下端口被外部程序占用，等待释放：%s", blocked)
