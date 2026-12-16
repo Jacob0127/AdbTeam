@@ -142,6 +142,7 @@ class Validation(unittest.TestCase):
         from team_config import validate_profile
         base = dict(host="192.168.1.10", ssh_user="android231", password="abc123!", token="token-123", ssh_port=22, api_port=8000)
         self.assertEqual(validate_profile(base)["host"], base["host"])
+        self.assertEqual(validate_profile(base)["service_dir"], "~/adb-team")
         for bad in ({"host":""}, {"host":"bad host"}, {"ssh_user":"bad user"}, {"password":"bad password"}, {"token":"bad token"}, {"ssh_port":0}, {"api_port":65536}):
             value = dict(base)
             value.update(bad)
@@ -296,6 +297,169 @@ class Validation(unittest.TestCase):
             team_client.save_config = original_save
             team_client.MainWindow.schedule_server_rows = original_schedule
             team_client.MainWindow.check_devices = original_check
+
+    def test_service_snapshot_states(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        class DummySSH:
+            def close(self):
+                pass
+
+        class DummyLink:
+            def __init__(self, ssh, cfg):
+                pass
+
+            def status(self):
+                raise team_admin.RequestError("management port unavailable")
+
+        app = QApplication.instance() or QApplication([])
+        original_login = team_admin.login
+        original_link = team_admin.Link
+        original_runtime = team_admin.service_runtime
+        try:
+            team_admin.login = lambda cfg: DummySSH()
+            team_admin.Link = DummyLink
+            team_admin.service_runtime = lambda cfg: {
+                "pid": 123, "log": "failed to bind management port"}
+            state = team_admin.service_snapshot({
+                "host": "server", "ssh_user": "user", "password": "password",
+                "token": "token", "service_dir": "~/adb-team"})
+            self.assertEqual(state["state"], "异常")
+            self.assertEqual(state["pid"], 123)
+        finally:
+            team_admin.login = original_login
+            team_admin.Link = original_link
+            team_admin.service_runtime = original_runtime
+
+    def test_client_has_no_service_manager(self):
+        """The ordinary client must not expose any admin/service management UI."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        window = None
+        try:
+            window = team_client.MainWindow(offline=True)
+            self.assertEqual(window.tabs.count(), 1)
+            self.assertEqual(window.tabs.tabText(0), "端口转发")
+            self.assertFalse(hasattr(window, "service_table"))
+            self.assertFalse(hasattr(team_client, "service_snapshot"))
+            self.assertFalse(hasattr(team_client, "run_service_action"))
+            self.assertFalse(hasattr(team_client, "service_all"))
+        finally:
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_service_manager_detects_manual_process(self):
+        import team_service
+        original_read_pid = team_service.read_pid
+        original_owned = team_service.owned_processes
+        original_matches = team_service.process_matches
+        try:
+            team_service.read_pid = lambda: None
+            team_service.process_matches = lambda pid: True
+            team_service.owned_processes = lambda: [
+                (4321, ["--port", "8123", "--ports", "5040,5041"])]
+            self.assertEqual(team_service.resolved_pid(), 4321)
+            state = team_service.state_snapshot()
+            self.assertTrue(state["running"])
+            self.assertEqual(state["pid"], 4321)
+        finally:
+            team_service.read_pid = original_read_pid
+            team_service.owned_processes = original_owned
+            team_service.process_matches = original_matches
+
+    def test_service_ui_bulk_completion(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        original_snapshot = team_admin.service_snapshot
+        original_command = team_admin.service_command
+        original_thread = team_admin.threading.Thread
+        original_executor = team_admin.ThreadPoolExecutor
+        original_confirm = team_admin.MainWindow.confirm
+        original_save = team_admin.save_config
+        queue_class = team_admin.Signals
+        window = None
+        try:
+            class InlineThread:
+                def __init__(self, target, daemon=False, **kwargs):
+                    self.target = target
+
+                def start(self):
+                    self.target()
+
+            class InlineExecutor:
+                def __init__(self, max_workers):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    pass
+
+                def submit(self, function, *args):
+                    future = concurrent.futures.Future()
+                    try:
+                        future.set_result(function(*args))
+                    except Exception as exc:
+                        future.set_exception(exc)
+                    return future
+
+            team_admin.save_config = lambda *args, **kwargs: None
+            team_admin.MainWindow.confirm = lambda self, title, text: True
+            team_admin.service_snapshot = team_admin.test_service_snapshot
+            team_admin.threading.Thread = InlineThread
+            team_admin.ThreadPoolExecutor = InlineExecutor
+            team_admin.service_command = (
+                lambda profile, action: team_admin.test_service_snapshot(profile))
+            class DirectSignals(queue_class):
+                service_row = type("Emitter", (), {
+                    "connect": lambda self, slot: setattr(self, "slot", slot),
+                    "emit": lambda self, index, state: self.slot(index, state),
+                })()
+                service_done = type("Emitter", (), {
+                    "connect": lambda self, slot: setattr(self, "slot", slot),
+                    "emit": lambda self, value: self.slot(value),
+                })()
+            team_admin.Signals = DirectSignals
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "one", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "token": "t1",
+                 "password": "p1", "service_dir": "~/adb-team"},
+                {"name": "two", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "token": "t2",
+                 "password": "p2", "service_dir": "~/adb-team"},
+            ]
+            window.refresh_profiles()
+            window.service_all(True)
+            app.processEvents()
+            self.assertEqual(window.service_states[0]["state"], "运行中")
+            self.assertEqual(window.service_states[1]["state"], "运行中")
+            self.assertFalse(window.service_running)
+            self.assertEqual(window.service_metrics["running"].text(), "2")
+        finally:
+            if window is not None:
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+            team_admin.service_snapshot = original_snapshot
+            team_admin.threading.Thread = original_thread
+            team_admin.ThreadPoolExecutor = original_executor
+            team_admin.service_command = original_command
+            team_admin.Signals = queue_class
+            team_admin.MainWindow.confirm = original_confirm
+            team_admin.save_config = original_save
 
 
 class Integration(unittest.TestCase):

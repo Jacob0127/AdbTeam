@@ -1,0 +1,903 @@
+"""ADB Team 管理员专用工具：批量服务管理控制台。
+
+本工具与普通的 AdbForwardTeam.exe 完全分离，只分发给管理员：
+- 使用独立的服务器清单 ~/.adb-team/admin.json，不改动普通客户端配置；
+- 自行确认并保存 SSH 主机指纹；
+- 并行检查、开启、关闭所有服务器上的 ADB Team 服务。
+"""
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QObject, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from admin_auth import require_admin_login
+from team_link import (
+    Link, NewHost, RequestError, TaskError, login, remote_service, service_runtime,
+)
+from team_config import (
+    DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
+    normalize_config, protect_secret, save_config, unprotect_secret, validate_profile,
+)
+
+ROOT = Path.home() / ".adb-team"
+ADMIN_CONFIG = ROOT / "admin.json"
+CLIENT_CONFIG = ROOT / "client.json"
+
+
+class HostKeyConfirmation(Exception):
+    """First contact with a server whose SSH host key has not been trusted yet."""
+
+    def __init__(self, fingerprint):
+        super().__init__(fingerprint)
+        self.fingerprint = str(fingerprint)
+
+
+class Signals(QObject):
+    service_row = pyqtSignal(int, dict)
+    service_done = pyqtSignal(int)
+
+
+def service_config(profile):
+    cfg = dict(profile)
+    cfg["username"] = current_username()
+    if cfg.get("password", "").startswith("dpapi:"):
+        cfg["password"] = unprotect_secret(cfg["password"])
+    if cfg.get("token", "").startswith("dpapi:"):
+        cfg["token"] = unprotect_secret(cfg["token"])
+    return cfg
+
+
+def service_snapshot(profile):
+    """Read one server's HTTP health status and process state over SSH."""
+    cfg = service_config(profile)
+    result = {"state": "离线", "detail": "服务未运行", "pid": "", "ports": 0,
+              "free": 0, "used": 0, "log": ""}
+    try:
+        ssh = login(cfg)
+    except NewHost as exc:
+        raise HostKeyConfirmation(str(exc))
+    try:
+        link = Link(ssh, cfg)
+        try:
+            data = link.status()
+        except RequestError as exc:
+            data = None
+            http_error = "团队口令不正确" if "口令" in str(exc) else str(exc)
+        else:
+            http_error = ""
+        try:
+            process = service_runtime(cfg)
+        except TaskError as exc:
+            exc.refresh = False
+            raise
+    finally:
+        ssh.close()
+    result.update(process)
+    if data is not None:
+        pool = data["pool"]
+        result.update(state="运行中", detail="HTTP 管理接口正常",
+                      ports=pool["total"], free=pool["free"], used=pool["used"])
+    elif process.get("pid"):
+        result.update(state="异常", detail=http_error or "进程存在，但管理接口不可达")
+    return result
+
+
+def service_command(profile, action):
+    """Apply one lifecycle action and return the refreshed snapshot."""
+    cfg = service_config(profile)
+    try:
+        result = remote_service(cfg, action)
+    except NewHost as exc:
+        raise HostKeyConfirmation(str(exc))
+    if action in ("start", "restart") and not result["running"]:
+        raise RequestError((result.get("error") or result.get("output")
+                            or "启动命令未成功").splitlines()[-1])
+    snapshot = service_snapshot(profile)
+    snapshot["operation"] = result.get("output") or "操作完成"
+    return snapshot
+
+
+STYLE = """
+QWidget { font:13px 'Microsoft YaHei UI'; color:#29364d; }
+QMainWindow, QWidget#root { background:#eef2f7; }
+QWidget#shell { background:#f2f5f9; }
+QFrame#sidebar { background:#ffffff; border-right:1px solid #dfe5ed; }
+QWidget#content { background:#f2f5f9; }
+QFrame#card, QFrame#dialogCard {
+    background:#ffffff; border:1px solid #dfe6ef; border-radius:12px;
+}
+QFrame#serverRow { background:#ffffff; border:1px solid #e7ebf2; border-radius:9px; }
+QFrame#serverRow:hover { background:#fafdff; border-color:#cbd9ec; }
+QLabel { background:transparent; border:0; }
+QLabel#brand { font-size:22px; font-weight:700; color:#1b3154; }
+QLabel#adminTag { font-size:11px; font-weight:600; color:#b0452f; }
+QLabel#pageTitle { font-size:24px; font-weight:700; color:#1c2d48; }
+QLabel#pageSubtitle { font-size:12px; color:#7b899d; }
+QLabel#sectionTitle { font-size:13px; font-weight:700; color:#40516b; }
+QLabel#sidebarHint { font-size:12px; color:#8492a5; }
+QLabel#small { color:#687a93; font-size:13px; }
+QLabel#dialogTitle { font-size:20px; font-weight:700; color:#1f304a; }
+QLabel#dialogText { font-size:13px; color:#6c7e94; }
+QLabel#serviceMetric { font-size:18px; font-weight:700; color:#213a5f; }
+QLabel#serviceMetricLabel { font-size:11px; color:#7c8ca2; }
+QLabel#serverDot { font-size:17px; color:#b5c0cf; }
+QLabel#serverDot[selected="true"] { color:#2f6fde; }
+QScrollArea { border:none; background:transparent; }
+QScrollBar:vertical { background:transparent; width:8px; margin:2px 0; }
+QScrollBar::handle:vertical { background:#cbd5e3; min-height:32px; border-radius:4px; }
+QScrollBar::handle:vertical:hover { background:#aab9cd; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+QLineEdit {
+    border:1px solid #d6deea; background:#fbfcfe; padding:8px 10px; border-radius:8px;
+    selection-background-color:#2f6fde;
+}
+QLineEdit:focus { border-color:#4a83e8; background:#ffffff; }
+QLineEdit:disabled { background:#f0f3f7; color:#8997aa; }
+QPushButton {
+    background:#ffffff; border:1px solid #d4deeb; border-radius:8px;
+    padding:8px 13px; color:#344966;
+}
+QPushButton:hover { background:#f5f9ff; border-color:#8eb1e8; color:#2459b3; }
+QPushButton:pressed { background:#eaf2ff; }
+QPushButton#primary {
+    background:#2f6fde; border-color:#2f6fde; color:#ffffff; font-weight:600; padding:9px 14px;
+}
+QPushButton#primary:hover { background:#255fc4; border-color:#255fc4; }
+QPushButton#secondary { background:#eef4ff; border:1px solid #d9e7ff; color:#2865cb; padding:7px 12px; }
+QPushButton#danger { color:#b54d35; background:#fff3ef; border:1px solid #ffe1d8; padding:2px 8px; }
+QPushButton#danger:hover { background:#ffe8e1; }
+QPushButton#dangerSmall { background:#fff4f0; border:1px solid #ffe2d8; color:#b65339; padding:7px 12px; }
+QPushButton#icon {
+    border:1px solid #d8e1ed; background:#ffffff; color:#49607c; border-radius:9px;
+    padding:2px; min-width:26px; max-width:30px; min-height:26px; max-height:30px;
+}
+QPushButton#icon:hover { background:#eef5ff; border-color:#9cbbe9; color:#2f6fde; }
+QPushButton#ghostSmall { background:transparent; border:1px solid transparent; color:#5d6f87; padding:5px 8px; }
+QPushButton#ghostSmall:hover { background:#eef4fb; border-color:#dae5f2; }
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
+QPushButton#danger:disabled, QPushButton#dangerSmall:disabled, QPushButton#icon:disabled {
+    background:#f1f4f8; color:#9aa8ba; border-color:#e7ecf3;
+}
+QTableWidget {
+    border:none; background:#ffffff; alternate-background-color:#fbfcff; outline:none;
+    gridline-color:transparent; font-size:13px;
+}
+QTableWidget::item { border-bottom:1px solid #eef2f7; padding:2px; }
+QHeaderView::section {
+    color:#718198; background:#f5f8fc; font-size:12px; font-weight:600;
+    border:none; border-bottom:1px solid #e8edf4; padding:9px 5px;
+}
+QTableWidget#serviceTable {
+    border:1px solid #dfe6ef; border-radius:10px; background:#ffffff;
+}
+QFrame#metricBox { background:#ffffff; border:1px solid #e0e7f0; border-radius:10px; }
+QFrame#noteBar { background:#ffffff; border:1px solid #e0e7f0; border-radius:10px; }
+QToolTip { background:#1d2d46; color:#ffffff; padding:5px; border:none; }
+"""
+
+
+def badge_icon():
+    pix = QPixmap(96, 96)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#1f3a63"))
+    p.drawRoundedRect(0, 0, 96, 96, 22, 22)
+    p.setBrush(QColor("#dce8ff"))
+    for y in (26, 45, 64):
+        p.drawRoundedRect(20, y, 30, 10, 3, 3)
+    p.setPen(QPen(QColor("#5ce0b4"), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(58, 50, 67, 59)
+    p.drawLine(67, 59, 80, 40)
+    p.end()
+    return QIcon(pix)
+
+
+def label(text, kind=""):
+    obj = QLabel(text)
+    obj.setTextFormat(Qt.TextFormat.PlainText)
+    obj.setObjectName(kind)
+    return obj
+
+
+def button(text, slot, kind=""):
+    btn = QPushButton(text)
+    btn.setObjectName(kind)
+    btn.clicked.connect(slot)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return btn
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, offline=False):
+        super().__init__()
+        self.setWindowTitle("ADB Team  ·  服务管理控制台（管理员专用）")
+        self.setWindowIcon(badge_icon())
+        self.resize(1240, 800)
+        self.setMinimumSize(1000, 650)
+        self.setStyleSheet(STYLE)
+        self.offline = offline
+        self.cfg = normalize_config({}) if offline else load_config(ADMIN_CONFIG)
+        self.bridge = Signals()
+        self.bridge.service_row.connect(self.service_row_updated)
+        self.bridge.service_done.connect(self.service_finished)
+        self.service_states = {}
+        self.job_results = {}
+        self.job_indexes = []
+        self.service_running = False
+        self.service_completed = 0
+        self.service_total = 0
+        self.server_row_widgets = []
+        self.server_checks = []
+        self.build()
+        self.refresh_profiles()
+        self.render_service_metrics()
+        self.render_service_table()
+
+    def build(self):
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        shell = QWidget()
+        shell.setObjectName("shell")
+        columns = QHBoxLayout(shell)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(0)
+        outer.addWidget(shell)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(330)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(18, 20, 18, 18)
+        side.setSpacing(13)
+        columns.addWidget(sidebar)
+
+        brand = QHBoxLayout()
+        icon = label("")
+        icon.setPixmap(self.windowIcon().pixmap(34, 34))
+        brand.addWidget(icon)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand_text.addWidget(label("服务管理控制台", "brand"))
+        brand_text.addWidget(label("管理员专用 · 请勿分发给普通成员", "adminTag"))
+        brand.addLayout(brand_text)
+        side.addLayout(brand)
+
+        section = QHBoxLayout()
+        section.addWidget(label("服务器", "sectionTitle"))
+        section.addStretch()
+        plus = button("+", self.add_profile, "icon")
+        plus.setToolTip("新增服务器")
+        section.addWidget(plus)
+        minus = button("−", self.delete_selected_profiles, "icon")
+        minus.setToolTip("删除勾选的服务器")
+        section.addWidget(minus)
+        side.addLayout(section)
+
+        self.server_scroll = QScrollArea()
+        self.server_scroll.setObjectName("serverScroll")
+        self.server_scroll.setWidgetResizable(True)
+        self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.server_scroll.setMinimumHeight(180)
+        self.server_host = QWidget()
+        self.server_rows = QVBoxLayout(self.server_host)
+        self.server_rows.setContentsMargins(0, 0, 0, 0)
+        self.server_rows.setSpacing(8)
+        self.server_rows.addStretch()
+        self.server_scroll.setWidget(self.server_host)
+        side.addWidget(self.server_scroll, 1)
+        self.server_summary = label("", "sidebarHint")
+        self.server_summary.setWordWrap(True)
+        side.addWidget(self.server_summary)
+        side.addWidget(button("从客户端配置导入服务器", self.import_client_profiles,
+                              "secondary"))
+        side.addWidget(label("管理端使用独立的服务器清单，不修改普通成员客户端的配置。",
+                             "sidebarHint"))
+
+        content = QWidget()
+        content.setObjectName("content")
+        body = QVBoxLayout(content)
+        body.setContentsMargins(28, 22, 28, 22)
+        body.setSpacing(16)
+        columns.addWidget(content, 1)
+
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(label("服务状态", "pageTitle"))
+        heading.addWidget(label("并行检查、开启和关闭所有服务器上的 ADB Team 服务",
+                                "pageSubtitle"))
+        header.addLayout(heading)
+        header.addStretch()
+        self.service_refresh = button("刷新状态", self.refresh_services, "secondary")
+        self.service_stop = button("全部关闭", lambda: self.service_all(False),
+                                   "dangerSmall")
+        self.service_toggle = button("全部开启", lambda: self.service_all(True),
+                                     "primary")
+        for control in (self.service_refresh, self.service_stop, self.service_toggle):
+            header.addWidget(control)
+        body.addLayout(header)
+
+        metrics = QHBoxLayout()
+        metrics.setSpacing(12)
+        total = QFrame()
+        total.setObjectName("metricBox")
+        total_layout = QVBoxLayout(total)
+        total_layout.setContentsMargins(16, 10, 16, 10)
+        total_layout.setSpacing(0)
+        self.service_count = label("0", "serviceMetric")
+        total_layout.addWidget(self.service_count)
+        total_layout.addWidget(label("已配置服务器", "serviceMetricLabel"))
+        metrics.addWidget(total, 1)
+        self.service_metrics = {}
+        for key, title in (("running", "运行中"), ("stopped", "已停止"),
+                           ("error", "异常"), ("pending", "待确认指纹"),
+                           ("busy", "操作进度")):
+            box = QFrame()
+            box.setObjectName("metricBox")
+            item = QVBoxLayout(box)
+            item.setContentsMargins(16, 10, 16, 10)
+            item.setSpacing(0)
+            value = label("0", "serviceMetric")
+            item.addWidget(value)
+            item.addWidget(label(title, "serviceMetricLabel"))
+            metrics.addWidget(box, 1)
+            self.service_metrics[key] = value
+        body.addLayout(metrics)
+
+        self.service_table = QTableWidget(0, 9)
+        self.service_table.setObjectName("serviceTable")
+        self.service_table.setHorizontalHeaderLabels(
+            ["服务器", "地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "操作"])
+        self.service_table.verticalHeader().hide()
+        self.service_table.setShowGrid(False)
+        self.service_table.setAlternatingRowColors(True)
+        self.service_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows)
+        self.service_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table_header = self.service_table.horizontalHeader()
+        table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for index, width in ((0, 130), (1, 160), (2, 80), (3, 60), (4, 55),
+                             (5, 50), (6, 60), (8, 140)):
+            table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
+            self.service_table.setColumnWidth(index, width)
+        self.service_table.doubleClicked.connect(self.show_service_detail)
+        self.service_table.setToolTip("双击服务器可查看最近日志")
+        body.addWidget(self.service_table, 1)
+
+        note_bar = QFrame()
+        note_bar.setObjectName("noteBar")
+        note_layout = QHBoxLayout(note_bar)
+        note_layout.setContentsMargins(14, 10, 14, 10)
+        self.service_note = label("检查状态时会登录服务器并读取服务 PID。", "sidebarHint")
+        self.service_note.setWordWrap(True)
+        note_layout.addWidget(self.service_note, 1)
+        body.addWidget(note_bar)
+
+    # ---------------------------------------------------------------- 服务器管理
+
+    def refresh_profiles(self):
+        for widget in getattr(self, "server_row_widgets", []):
+            widget.setParent(None)
+            widget.deleteLater()
+        self.server_row_widgets = []
+        self.server_checks = []
+        for index, profile in enumerate(self.cfg["servers"]):
+            row = QFrame()
+            row.setObjectName("serverRow")
+            row.setMinimumHeight(64)
+            row.setMaximumHeight(64)
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(10, 8, 10, 8)
+            layout.setSpacing(6)
+
+            dot = label("●", "serverDot")
+            dot.setFixedWidth(17)
+            row.server_dot = dot
+            layout.addWidget(dot)
+
+            text = QVBoxLayout()
+            text.setSpacing(0)
+            name = label(self.profile_text(profile), "small")
+            name.setStyleSheet("font-weight:600;font-size:13px;color:#263b59;")
+            name.setFixedWidth(138)
+            text.addWidget(name)
+            sub = label("%s · %s" % (profile.get("host") or "未填写地址",
+                                     profile.get("ssh_user") or "未填写账号"), "small")
+            sub.setStyleSheet("color:#8090a6;font-size:11px;")
+            sub.setFixedWidth(138)
+            text.addWidget(sub)
+            layout.addLayout(text, 1)
+
+            check = QCheckBox()
+            check.setToolTip("仅勾选，用于批量删除")
+            check.setFixedWidth(16)
+            layout.addWidget(check)
+            self.server_checks.append(check)
+
+            gear = button("⚙", lambda _, n=index: self.edit_profile(n), "icon")
+            gear.setFixedSize(28, 28)
+            gear.setToolTip("编辑服务器")
+            layout.addWidget(gear)
+            minus = button("−", lambda _, n=index: self.delete_profile(n), "icon")
+            minus.setFixedSize(28, 28)
+            minus.setToolTip("删除服务器")
+            layout.addWidget(minus)
+            self.server_rows.insertWidget(self.server_rows.count() - 1, row)
+            self.server_row_widgets.append(row)
+        count = len(self.cfg["servers"])
+        self.server_summary.setText(
+            "共 %s 台服务器；勾选可批量删除" % count if count else
+            "暂无服务器，点击右上角 + 新增，或从客户端配置导入")
+        self.service_toggle.setEnabled(bool(count))
+        self.service_stop.setEnabled(bool(count))
+        self.service_refresh.setEnabled(bool(count))
+
+    @staticmethod
+    def profile_text(profile):
+        return profile.get("name") or profile.get("host") or "新服务器"
+
+    def profile_dialog(self, profile=None, title="服务器连接"):
+        profile = dict(profile or default_profile())
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(520, 580)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(26, 22, 26, 20)
+        outer.setSpacing(14)
+        outer.addWidget(label(title, "dialogTitle"))
+        subtitle = label("管理端需要 SSH 凭据和团队口令；配置只保存在管理员本机。",
+                         "dialogText")
+        subtitle.setWordWrap(True)
+        outer.addWidget(subtitle)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(11)
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
+        form.setHorizontalSpacing(14)
+        inputs = {}
+        fields = (
+            ("host", "服务器 IP", profile.get("host") or ""),
+            ("name", "配置名称", profile.get("name") or ""),
+            ("ssh_user", "用户名", profile.get("ssh_user") or ""),
+            ("password", "密码", unprotect_secret(profile.get("password"))),
+            ("token", "团队口令", unprotect_secret(profile.get("token"))),
+            ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
+            ("api_port", "管理端口", profile.get("api_port", 8000)),
+            ("service_dir", "服务目录", profile.get("service_dir") or
+             DEFAULT_SERVICE_DIR),
+            ("key", "SSH 私钥路径", profile.get("key") or ""),
+        )
+        for key, caption, value in fields:
+            edit = QLineEdit(str(value))
+            edit.setMinimumWidth(300)
+            if key == "name":
+                edit.setPlaceholderText("默认使用服务器 IP")
+            if key in ("password", "token"):
+                edit.setEchoMode(QLineEdit.EchoMode.Password)
+            inputs[key] = edit
+            form.addRow(caption, edit)
+        card_layout.addLayout(form)
+        save_box = QCheckBox("保存密码和团队口令")
+        save_box.setChecked(bool(profile.get("save_credentials", False)))
+        card_layout.addWidget(save_box)
+        card_layout.addWidget(label("密码和团队口令只在勾选保存时写入本机配置。",
+                                    "dialogText"))
+        outer.addWidget(card)
+        auto_host = {"value": ""}
+
+        def host_changed(text):
+            value = text.strip()
+            current = inputs["name"].text().strip()
+            if not current or current == auto_host["value"]:
+                inputs["name"].setText(value)
+                auto_host["value"] = value
+
+        inputs["host"].textEdited.connect(host_changed)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        footer.addWidget(button("保存", lambda: dialog.done(1), "primary"))
+        outer.addLayout(footer)
+        if dialog.exec() != 1:
+            return None
+        data = {key: edit.text() for key, edit in inputs.items()}
+        try:
+            data = validate_profile(data)
+        except ValueError as exc:
+            self.confirm("输入内容有误", str(exc))
+            return None
+        data["name"] = data["name"] or data["host"]
+        data["save_credentials"] = save_box.isChecked()
+        if save_box.isChecked():
+            data["password"] = protect_secret(data["password"])
+            data["token"] = protect_secret(data["token"])
+        return data
+
+    def add_profile(self):
+        data = self.profile_dialog(default_profile(), "新增服务器")
+        if data is None:
+            return
+        self.cfg["servers"].append(data)
+        self.save()
+        self.invalidate_service_states()
+        self.refresh_profiles()
+
+    def edit_profile(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
+            return
+        original = dict(self.cfg["servers"][index])
+        data = self.profile_dialog(original, "编辑服务器")
+        if data is None:
+            return
+        if (str(data.get("host")) != str(original.get("host")) or
+                str(data.get("ssh_port")) != str(original.get("ssh_port"))):
+            data["fingerprint"] = ""
+        self.cfg["servers"][index] = data
+        self.save()
+        self.invalidate_service_states()
+        self.refresh_profiles()
+
+    def delete_profile(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
+            return
+        profile = self.cfg["servers"][index]
+        if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
+            return
+        del self.cfg["servers"][index]
+        self.save()
+        self.invalidate_service_states()
+        self.refresh_profiles()
+
+    def delete_selected_profiles(self):
+        indexes = [i for i, check in enumerate(self.server_checks) if check.isChecked()]
+        if not indexes:
+            QMessageBox.information(self, "删除服务器", "请先勾选要删除的服务器。")
+            return
+        if not self.confirm("批量删除服务器",
+                            "确定删除勾选的 %s 台服务器吗？" % len(indexes)):
+            return
+        for index in reversed(indexes):
+            del self.cfg["servers"][index]
+        self.save()
+        self.invalidate_service_states()
+        self.refresh_profiles()
+
+    def import_client_profiles(self):
+        if not CLIENT_CONFIG.exists():
+            QMessageBox.information(
+                self, "导入服务器",
+                "本机没有普通客户端配置 %s。\n可手动新增服务器。" % CLIENT_CONFIG)
+            return
+        try:
+            client_cfg = load_config(CLIENT_CONFIG)
+        except Exception as exc:
+            QMessageBox.warning(self, "导入服务器", "读取客户端配置失败：%s" % exc)
+            return
+        incoming = client_cfg.get("servers", [])
+        if not incoming:
+            QMessageBox.information(self, "导入服务器", "客户端配置里没有服务器。")
+            return
+
+        def address(profile):
+            return "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22))
+
+        existing = {address(item) for item in self.cfg["servers"]}
+        added = 0
+        for item in incoming:
+            if address(item) in existing:
+                continue
+            data = dict(item)
+            data["fingerprint"] = client_cfg.get("keys", {}).get(address(item), "")
+            data.pop("adb", None)
+            self.cfg["servers"].append(data)
+            existing.add(address(item))
+            added += 1
+        if added:
+            self.save()
+            self.invalidate_service_states()
+            self.refresh_profiles()
+        QMessageBox.information(
+            self, "导入服务器",
+            "已导入 %s 台，跳过 %s 台重复。\n管理端不会修改客户端配置。" %
+            (added, len(incoming) - added))
+
+    def save(self):
+        if self.offline:
+            return
+        ROOT.mkdir(parents=True, exist_ok=True)
+        save_config(self.cfg, ADMIN_CONFIG)
+
+    def confirm(self, title, text):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(440, 270)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+        outer.addWidget(label(title, "dialogTitle"))
+        message = label(text, "dialogText")
+        message.setWordWrap(True)
+        outer.addWidget(message)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        footer.addWidget(button("确认", lambda: dialog.done(1), "dangerSmall"))
+        outer.addLayout(footer)
+        return dialog.exec() == 1
+
+    # ---------------------------------------------------------------- 服务管理
+
+    def refresh_services(self):
+        self.run_service_action(None, range(len(self.cfg.get("servers", []))))
+
+    def service_action(self, index, start):
+        if not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        self.run_service_action("start" if start else "stop", [index])
+
+    def service_all(self, start):
+        if self.service_running or not self.cfg.get("servers"):
+            return
+        count = len(self.cfg["servers"])
+        action = "开启" if start else "关闭"
+        if not self.confirm("全部%s服务" % action,
+                            "将并行%s %s 台服务器上的 ADB Team 服务。\n\n"
+                            "关闭服务会终止这些服务器上的现有端口转发。"
+                            % (action, count)):
+            return
+        self.run_service_action("start" if start else "stop", range(count),
+                                confirmed=True)
+
+    def accept_host_key(self, index):
+        if not 0 <= index < len(self.cfg["servers"]):
+            return
+        state = self.service_states.get(index, {})
+        fingerprint = state.get("fingerprint", "")
+        profile = self.cfg["servers"][index]
+        endpoint = "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22))
+        message = ("首次连接 %s。请先与服务器管理员核对下面的 SSH 主机指纹：\n\n%s\n\n"
+                   "确认信任并保存到管理端配置？" % (endpoint, fingerprint))
+        if not self.confirm("确认服务器身份", message):
+            return
+        profile["fingerprint"] = fingerprint
+        self.cfg.setdefault("keys", {})[endpoint] = fingerprint
+        self.save()
+        self.run_service_action(None, [index])
+
+    def run_service_action(self, action, indexes, confirmed=False):
+        if self.service_running:
+            return
+        indexes = list(indexes)
+        jobs_to_run = [(i, dict(self.cfg["servers"][i])) for i in indexes]
+        if not jobs_to_run:
+            self.note("暂无服务器，请先新增或从客户端配置导入。")
+            return
+        self.service_running = True
+        self.job_indexes = [index for index, unused in jobs_to_run]
+        self.job_results = {}
+        self.service_completed = 0
+        self.service_total = len(jobs_to_run)
+        self.render_service_metrics()
+        self.note("正在检查 %s 台服务器…" % self.service_total)
+        for control in (self.service_refresh, self.service_toggle, self.service_stop):
+            control.setEnabled(False)
+
+        def run():
+            workers = min(8, len(jobs_to_run))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                jobs = {}
+                for index, profile in jobs_to_run:
+                    if action:
+                        future = executor.submit(service_command, profile, action)
+                    else:
+                        future = executor.submit(service_snapshot, profile)
+                    jobs[future] = index
+                for future in as_completed(jobs):
+                    index = jobs[future]
+                    try:
+                        state = future.result()
+                    except HostKeyConfirmation as exc:
+                        state = {"state": "待确认", "detail": "首次连接，请核对 SSH 主机指纹",
+                                 "fingerprint": exc.fingerprint, "pid": "", "ports": 0,
+                                 "free": 0, "used": 0, "log": ""}
+                    except Exception as exc:
+                        detail = str(exc)
+                        if "口令" in detail:
+                            detail = "团队口令不正确"
+                        state = {"state": "异常", "detail": detail, "pid": "",
+                                 "ports": 0, "free": 0, "used": 0, "log": ""}
+                        if getattr(exc, "refresh", False):
+                            try:
+                                position = self.job_indexes.index(index)
+                                state = service_snapshot(jobs_to_run[position][1])
+                                state.setdefault("detail", "操作失败，已刷新为当前状态")
+                            except HostKeyConfirmation as key_exc:
+                                state = {"state": "待确认",
+                                         "detail": "首次连接，请核对 SSH 主机指纹",
+                                         "fingerprint": key_exc.fingerprint, "pid": "",
+                                         "ports": 0, "free": 0, "used": 0, "log": ""}
+                            except Exception:
+                                pass
+                    state["index"] = index
+                    self.bridge.service_row.emit(index, state)
+            self.bridge.service_done.emit(len(jobs_to_run))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def service_row_updated(self, index, state):
+        if not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        self.service_states[index] = state
+        self.job_results[index] = state
+        self.service_completed += 1
+        self.render_service_table()
+        self.render_service_metrics()
+        self.note("正在处理 %s/%s" % (self.service_completed, self.service_total))
+
+    def service_finished(self, unused):
+        self.service_running = False
+        for control in (self.service_refresh, self.service_toggle, self.service_stop):
+            control.setEnabled(bool(self.cfg.get("servers")))
+        errors = sum(self.service_states.get(i, {}).get("state") == "异常"
+                     for i in self.job_indexes)
+        done = len(self.job_results)
+        self.note("操作完成：%s/%s 台，异常 %s 台" %
+                  (done, self.service_total, errors))
+        self.render_service_metrics()
+
+    def render_service_metrics(self):
+        if not hasattr(self, "service_metrics"):
+            return
+        states = list(self.service_states.values())
+        values = {
+            "running": sum(item.get("state") == "运行中" for item in states),
+            "stopped": sum(item.get("state") == "离线" for item in states),
+            "error": sum(item.get("state") == "异常" for item in states),
+            "pending": sum(item.get("state") == "待确认" for item in states),
+            "busy": ("%s/%s" % (self.service_completed, self.service_total)
+                     if self.service_running else "就绪"),
+        }
+        self.service_count.setText(str(len(self.cfg.get("servers", []))))
+        for key, value in values.items():
+            self.service_metrics[key].setText(str(value))
+
+    def render_service_table(self):
+        servers = self.cfg.get("servers", [])
+        self.service_table.setRowCount(len(servers))
+        colors = {"运行中": "#168269", "离线": "#7b899d", "异常": "#c05a3b",
+                  "待确认": "#a3741c"}
+        for i, profile in enumerate(servers):
+            state = self.service_states.get(i, {})
+            status = state.get("state", "未检查")
+            for key in ("pid", "ports", "free", "used"):
+                state.setdefault(key, "—")
+            values = [self.profile_text(profile),
+                      "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22)),
+                      status, state["pid"], state["ports"], state["free"],
+                      state["used"], state.get("detail", "等待检查")]
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(str(value if value not in (None, "") else "—"))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if j == 2:
+                    item.setForeground(QColor(colors.get(status, "#7b899d")))
+                item.setToolTip(str(value))
+                self.service_table.setItem(i, j, item)
+            cell = QWidget()
+            row = QHBoxLayout(cell)
+            row.setContentsMargins(6, 0, 6, 0)
+            row.setSpacing(5)
+            if status == "待确认":
+                control = button("确认指纹", lambda _, n=i: self.accept_host_key(n),
+                                 "secondary")
+                control.setFixedSize(88, 25)
+                row.addWidget(control)
+            else:
+                start = button("开启", lambda _, n=i: self.service_action(n, True),
+                               "secondary")
+                stop = button("关闭", lambda _, n=i: self.service_action(n, False),
+                              "danger")
+                start.setEnabled(not self.service_running)
+                stop.setEnabled(not self.service_running and status == "运行中")
+                for control in (start, stop):
+                    control.setFixedSize(58, 25)
+                    row.addWidget(control)
+            self.service_table.setCellWidget(i, 8, cell)
+        self.service_table.verticalHeader().setDefaultSectionSize(42)
+
+    def show_service_detail(self, model_index):
+        index = model_index.row()
+        profile = self.cfg["servers"][index] if 0 <= index < len(self.cfg["servers"]) else {}
+        state = self.service_states.get(index, {})
+        dialog = QDialog(self)
+        dialog.setWindowTitle("服务详情 · 管理员专用")
+        dialog.resize(720, 520)
+        dialog.setStyleSheet(STYLE)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.addWidget(label(self.profile_text(profile), "dialogTitle"))
+        layout.addWidget(label("状态：%s  ·  PID：%s" % (
+            state.get("state", "未检查"), state.get("pid") or "—"), "dialogText"))
+        text = QLineEdit()
+        text.setReadOnly(True)
+        text.setMinimumHeight(220)
+        text.setAlignment(Qt.AlignmentFlag.AlignTop)
+        text.setText((state.get("operation") or "") + "\n" +
+                     (state.get("log") or "暂无日志"))
+        layout.addWidget(text, 1)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("关闭", dialog.accept, "ghostSmall"))
+        layout.addLayout(footer)
+        dialog.exec()
+
+    def invalidate_service_states(self):
+        self.service_states.clear()
+        self.job_results.clear()
+        self.render_service_table()
+        self.render_service_metrics()
+
+    def note(self, message, error=False):
+        self.service_note.setText(message)
+        self.service_note.setToolTip(message)
+        self.service_note.setStyleSheet("color:%s" %
+                                        ("#b5431c" if error else "#426184"))
+
+
+def test_service_snapshot(profile, status_error=False):
+    """Deterministic snapshot for headless UI tests."""
+    if status_error:
+        return {"state": "异常", "detail": "HTTP unavailable", "pid": 42,
+                "ports": 0, "free": 0, "used": 0, "log": "service log"}
+    return {"state": "运行中", "detail": "HTTP 管理接口正常", "pid": 41,
+            "ports": 3, "free": 2, "used": 1, "log": "ready"}
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    if "--self-test" in sys.argv:
+        win = MainWindow(offline=True)
+        try:
+            win.show()
+            app.processEvents()
+            ready = (win.service_table.columnCount() == 9 and
+                     win.service_toggle.text() == "全部开启" and
+                     "管理员专用" in win.windowTitle() and
+                     len(win.service_metrics) == 5 and
+                     hasattr(win, "accept_host_key") and
+                     hasattr(win, "import_client_profiles"))
+            return 0 if ready else 1
+        finally:
+            win.close()
+    if not require_admin_login():
+        return 1
+    ROOT.mkdir(parents=True, exist_ok=True)
+    win = MainWindow()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

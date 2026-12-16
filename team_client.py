@@ -13,13 +13,14 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon,
+    QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon, QTabWidget,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
-from team_link import Link, NewHost, RequestError, devices, login
+from team_link import Link, NewHost, RequestError, TaskError, devices, login
 from team_config import (
-    DEFAULT_INTERVAL, current_username, default_profile, load_config, normalize_config,
-    protect_secret, save_config, set_startup, unprotect_secret, validate_interval, validate_profile,
+    DEFAULT_INTERVAL, DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
+    normalize_config, protect_secret, save_config, set_startup, unprotect_secret,
+    validate_interval, validate_profile,
 )
 
 
@@ -413,6 +414,35 @@ QFrame#serverRow[inUse="true"]:hover {
     background:#edf4ff;
     border-color:#91b5ee;
 }
+QTabWidget#mainTabs::pane {
+    border:0;
+    background:#f2f5f9;
+}
+QTabBar::tab {
+    background:#e8edf4;
+    color:#667890;
+    padding:10px 28px;
+    border:0;
+}
+QTabBar::tab:selected {
+    background:#f2f5f9;
+    color:#235dd9;
+    font-weight:700;
+}
+QTableWidget#serviceTable {
+    border:1px solid #dfe6ef;
+    border-radius:10px;
+    background:#ffffff;
+}
+QLabel#serviceMetric {
+    font-size:18px;
+    font-weight:700;
+    color:#213a5f;
+}
+QLabel#serviceMetricLabel {
+    font-size:11px;
+    color:#7c8ca2;
+}
 QLabel#serverDot {
     font-size:17px;
     color:#b5c0cf;
@@ -531,7 +561,10 @@ class MainWindow(QMainWindow):
         columns = QHBoxLayout(shell)
         columns.setContentsMargins(0, 0, 0, 0)
         columns.setSpacing(0)
-        outer.addWidget(shell)
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")
+        self.tabs.addTab(shell, "端口转发")
+        outer.addWidget(self.tabs)
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
@@ -849,6 +882,8 @@ class MainWindow(QMainWindow):
             ("token", "团队口令", unprotect_secret(profile.get("token"))),
             ("ssh_port", "SSH 端口", profile.get("ssh_port", 22)),
             ("api_port", "管理端口", profile.get("api_port", 8000)),
+            ("service_dir", "服务目录", profile.get("service_dir") or
+             DEFAULT_SERVICE_DIR),
             ("key", "SSH 私钥路径", profile.get("key") or ""),
             ("adb", "ADB 路径", profile.get("adb") or "adb"),
         )
@@ -1508,7 +1543,10 @@ def main():
         try:
             win.show()
             app.processEvents()
-            return 0 if win.table.columnCount() == 6 and not win.auto.isEnabled() else 1
+            ready = (win.table.columnCount() == 6 and
+                     win.tabs.count() == 1 and
+                     not win.auto.isEnabled())
+            return 0 if ready else 1
         finally:
             win.closing = True
             win.close()

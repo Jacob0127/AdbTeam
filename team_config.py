@@ -12,6 +12,7 @@ ROOT = Path.home() / ".adb-team"
 CONFIG = ROOT / "client.json"
 DEFAULT_INTERVAL = 60
 STARTUP_NAME = "ADB Team"
+DEFAULT_SERVICE_DIR = "~/adb-team"
 
 
 def current_username():
@@ -75,7 +76,8 @@ def unprotect_secret(value):
 def default_profile():
     return {
         "name": "", "host": "", "ssh_user": "", "ssh_port": 22,
-        "api_port": 8000, "key": "", "adb": "adb", "fingerprint": "",
+        "api_port": 8000, "service_dir": DEFAULT_SERVICE_DIR,
+        "key": "", "adb": "adb", "fingerprint": "",
         "save_credentials": False,
     }
 
@@ -146,12 +148,16 @@ def validate_profile(profile, require_credentials=False):
             raise ValueError("%s不能包含空格或控制字符" % label)
     result["password"] = password
     result["token"] = token
-    for key, label, limit in (("key", "SSH 私钥路径", 1024), ("adb", "ADB 路径", 1024)):
+    for key, label, limit in (("service_dir", "服务目录", 1024),
+                              ("key", "SSH 私钥路径", 1024),
+                              ("adb", "ADB 路径", 1024)):
         value = str(result.get(key) or "").strip()
         if len(value) > limit:
             raise ValueError("%s不能超过 %s 个字符" % (label, limit))
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("%s不能包含控制字符" % label)
+        if not value and key == "service_dir":
+            value = DEFAULT_SERVICE_DIR
         result[key] = value or ("adb" if key == "adb" else "")
     return result
 
@@ -171,7 +177,8 @@ def normalize_config(raw):
         raw = {}
     if "servers" not in raw:
         profile = default_profile()
-        for key in ("host", "ssh_user", "ssh_port", "api_port", "key", "adb"):
+        for key in ("host", "ssh_user", "ssh_port", "api_port", "service_dir",
+                    "key", "adb"):
             if key in raw:
                 profile[key] = raw[key]
         endpoint = "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))

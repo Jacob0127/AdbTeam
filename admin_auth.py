@@ -1,0 +1,339 @@
+"""Local login gate for the ADB Team administrator console."""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QVBoxLayout,
+)
+
+
+ROOT = Path.home() / ".adb-team"
+AUTH_FILE = ROOT / "admin-auth.json"
+ITERATIONS = 600_000
+MAX_FAILURES = 5
+LOCK_SECONDS = 300
+PASSWORD_MIN = 10
+PASSWORD_MAX = 256
+USERNAME_MAX = 64
+
+
+class AuthError(Exception):
+    pass
+
+
+def _validate_username(value):
+    value = str(value or "").strip()
+    if not value:
+        raise AuthError("管理员用户名不能为空")
+    if len(value) > USERNAME_MAX:
+        raise AuthError("管理员用户名不能超过 %s 个字符" % USERNAME_MAX)
+    if any(not ch.isprintable() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise AuthError("管理员用户名不能包含控制字符")
+    return value
+
+
+def _validate_password(value):
+    value = str(value or "")
+    if len(value) < PASSWORD_MIN:
+        raise AuthError("管理员密码至少需要 %s 个字符" % PASSWORD_MIN)
+    if len(value) > PASSWORD_MAX:
+        raise AuthError("管理员密码不能超过 %s 个字符" % PASSWORD_MAX)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise AuthError("管理员密码不能包含控制字符")
+    return value
+
+
+def _password_hash(password, salt, iterations):
+    return hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf8"), salt, int(iterations))
+
+
+def _encode(value):
+    return base64.b64encode(value).decode("ascii")
+
+
+def _decode(value):
+    return base64.b64decode(str(value), validate=True)
+
+
+def load_auth(path=AUTH_FILE):
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        username = _validate_username(data["username"])
+        salt = _decode(data["salt"])
+        digest = _decode(data["hash"])
+        iterations = int(data["iterations"])
+        if len(salt) < 16 or len(digest) != 32:
+            raise AuthError("管理员登录凭据文件损坏")
+        if not 100_000 <= iterations <= 2_000_000:
+            raise AuthError("管理员登录凭据参数异常")
+        failed = max(0, int(data.get("failed_attempts", 0)))
+        locked_until = max(0.0, float(data.get("locked_until", 0)))
+        return {
+            "username": username,
+            "salt": salt,
+            "hash": digest,
+            "iterations": iterations,
+            "failed_attempts": failed,
+            "locked_until": locked_until,
+        }
+    except AuthError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise AuthError("无法读取管理员登录凭据：%s" % exc)
+
+
+def save_auth(record, path=AUTH_FILE):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data = {
+        "version": 1,
+        "username": record["username"],
+        "salt": _encode(record["salt"]),
+        "hash": _encode(record["hash"]),
+        "iterations": int(record["iterations"]),
+        "failed_attempts": int(record.get("failed_attempts", 0)),
+        "locked_until": float(record.get("locked_until", 0)),
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
+    try:
+        os.chmod(temporary, 0o600)
+    except OSError:
+        pass
+    os.replace(temporary, path)
+
+
+def create_admin(username, password, confirmation, path=AUTH_FILE):
+    if Path(path).exists():
+        raise AuthError("管理员账号已经存在")
+    username = _validate_username(username)
+    password = _validate_password(password)
+    if password != confirmation:
+        raise AuthError("两次输入的管理员密码不一致")
+    salt = secrets.token_bytes(32)
+    record = {
+        "username": username,
+        "salt": salt,
+        "hash": _password_hash(password, salt, ITERATIONS),
+        "iterations": ITERATIONS,
+        "failed_attempts": 0,
+        "locked_until": 0,
+    }
+    save_auth(record, path)
+    return record
+
+
+def verify_admin(username, password, path=AUTH_FILE):
+    record = load_auth(path)
+    if record is None:
+        raise AuthError("尚未设置管理员账号")
+    now = time.time()
+    if record["locked_until"] > now:
+        raise AuthError(
+            "登录失败次数过多，请等待 %s 秒后再试"
+            % max(1, int(record["locked_until"] - now + .999)))
+    if record["locked_until"]:
+        record["locked_until"] = 0
+        record["failed_attempts"] = 0
+    username_ok = hmac.compare_digest(
+        str(username or "").encode("utf8"),
+        record["username"].encode("utf8"))
+    candidate = _password_hash(
+        password, record["salt"], record["iterations"])
+    password_ok = hmac.compare_digest(candidate, record["hash"])
+    if username_ok and password_ok:
+        record["failed_attempts"] = 0
+        record["locked_until"] = 0
+        save_auth(record, path)
+        return True
+    record["failed_attempts"] += 1
+    remaining = MAX_FAILURES - record["failed_attempts"]
+    if remaining <= 0:
+        record["failed_attempts"] = 0
+        record["locked_until"] = now + LOCK_SECONDS
+        save_auth(record, path)
+        raise AuthError(
+            "登录失败次数过多，已锁定 %s 分钟"
+            % (LOCK_SECONDS // 60))
+    save_auth(record, path)
+    raise AuthError("用户名或密码错误，还可尝试 %s 次" % remaining)
+
+
+STYLE = """
+QDialog {background:#f2f5f9;}
+QWidget {font:13px 'Microsoft YaHei UI';color:#29364d;}
+QFrame#card {background:#ffffff;border:1px solid #dfe6ef;border-radius:12px;}
+QLabel#title {font-size:24px;font-weight:700;color:#1c2d48;}
+QLabel#subtitle {font-size:12px;color:#718198;}
+QLabel#error {font-size:12px;color:#b5432d;}
+QLabel#field {font-size:12px;font-weight:600;color:#4f6179;}
+QLineEdit {border:1px solid #d6deea;background:#fbfcfe;padding:9px 10px;
+           border-radius:8px;selection-background-color:#2f6fde;}
+QLineEdit:focus {border-color:#4a83e8;background:#ffffff;}
+QPushButton {background:#ffffff;border:1px solid #d4deeb;border-radius:8px;
+             padding:9px 14px;color:#344966;}
+QPushButton#primary {background:#2f6fde;border-color:#2f6fde;
+                     color:#ffffff;font-weight:600;}
+QPushButton#primary:hover {background:#255fc4;}
+QPushButton#quiet {background:#f5f8fc;color:#667890;}
+"""
+
+
+def _label(text, kind):
+    result = QLabel(text)
+    result.setObjectName(kind)
+    result.setTextFormat(Qt.TextFormat.PlainText)
+    return result
+
+
+class SetupDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("初始化管理员控制台")
+        self.setFixedSize(500, 440)
+        self.setStyleSheet(STYLE)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(30, 26, 30, 24)
+        outer.setSpacing(12)
+        outer.addWidget(_label("初始化管理员账号", "title"))
+        hint = _label(
+            "首次使用需要设置本机管理员用户名和密码。"
+            "该账号只保护管理员控制台，不代替服务器 SSH 权限。",
+            "subtitle")
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+        card = QFrame()
+        card.setObjectName("card")
+        form = QVBoxLayout(card)
+        form.setContentsMargins(20, 18, 20, 18)
+        form.setSpacing(9)
+        self.username = self._field(form, "管理员用户名")
+        self.password = self._field(form, "管理员密码（至少 10 位）", True)
+        self.confirmation = self._field(form, "再次输入管理员密码", True)
+        outer.addWidget(card)
+        self.error = _label("", "error")
+        self.error.setWordWrap(True)
+        outer.addWidget(self.error)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        cancel = QPushButton("退出")
+        cancel.setObjectName("quiet")
+        cancel.clicked.connect(self.reject)
+        submit = QPushButton("创建并进入")
+        submit.setObjectName("primary")
+        submit.clicked.connect(self.submit)
+        footer.addWidget(cancel)
+        footer.addWidget(submit)
+        outer.addLayout(footer)
+        self.confirmation.returnPressed.connect(self.submit)
+
+    def _field(self, layout, title, secret=False):
+        layout.addWidget(_label(title, "field"))
+        field = QLineEdit()
+        field.setMaxLength(PASSWORD_MAX if secret else USERNAME_MAX)
+        if secret:
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+        layout.addWidget(field)
+        return field
+
+    def submit(self):
+        try:
+            create_admin(
+                self.username.text(),
+                self.password.text(),
+                self.confirmation.text())
+        except (AuthError, OSError) as exc:
+            self.error.setText(str(exc))
+            return
+        self.accept()
+
+
+class LoginDialog(QDialog):
+    def __init__(self, account_name, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("ADB Team 管理员登录")
+        self.setFixedSize(480, 360)
+        self.setStyleSheet(STYLE)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(30, 28, 30, 24)
+        outer.setSpacing(12)
+        outer.addWidget(_label("管理员控制台", "title"))
+        outer.addWidget(_label("请输入管理员用户名和密码。", "subtitle"))
+        card = QFrame()
+        card.setObjectName("card")
+        form = QVBoxLayout(card)
+        form.setContentsMargins(20, 18, 20, 18)
+        form.setSpacing(8)
+        form.addWidget(_label("管理员用户名", "field"))
+        self.username = QLineEdit()
+        self.username.setMaxLength(USERNAME_MAX)
+        form.addWidget(self.username)
+        form.addWidget(_label("管理员密码", "field"))
+        self.password = QLineEdit()
+        self.password.setMaxLength(PASSWORD_MAX)
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addWidget(self.password)
+        outer.addWidget(card)
+        self.error = _label("", "error")
+        self.error.setWordWrap(True)
+        outer.addWidget(self.error)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        cancel = QPushButton("退出")
+        cancel.setObjectName("quiet")
+        cancel.clicked.connect(self.reject)
+        login = QPushButton("登录")
+        login.setObjectName("primary")
+        login.clicked.connect(self.submit)
+        login.setDefault(True)
+        footer.addWidget(cancel)
+        footer.addWidget(login)
+        outer.addLayout(footer)
+        self.username.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        self.password.returnPressed.connect(self.submit)
+
+    def submit(self):
+        try:
+            verify_admin(self.username.text(), self.password.text())
+        except (AuthError, OSError) as exc:
+            self.error.setText(str(exc))
+            self.password.clear()
+            self.password.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
+        self.password.clear()
+        self.accept()
+
+
+def require_admin_login():
+    """Return True only after local administrator authentication succeeds."""
+    try:
+        record = load_auth()
+    except AuthError as exc:
+        QMessageBox.critical(None, "管理员登录不可用", str(exc))
+        return False
+    if record is None:
+        dialog = SetupDialog()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        QMessageBox.information(
+            None,
+            "管理员账号已创建",
+            "管理员账号只保存在这台电脑。请妥善保管密码。")
+        return True
+    dialog = LoginDialog(record["username"])
+    return dialog.exec() == QDialog.DialogCode.Accepted

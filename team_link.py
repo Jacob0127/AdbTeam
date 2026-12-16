@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -14,6 +15,12 @@ import paramiko
 
 class RequestError(Exception):
     pass
+
+
+class TaskError(RequestError):
+    def __init__(self, message, refresh=False):
+        super().__init__(message)
+        self.refresh = refresh
 
 
 class NewHost(Exception):
@@ -48,6 +55,57 @@ def login(cfg):
     except Exception:
         ssh.close()
         raise
+
+
+def remote_service(cfg, action):
+    """Run team_service.py over SSH and return a detached-process snapshot.
+
+    The API health check stays authoritative for a running team_server.py.
+    The PID file is used to report a separately started process and to avoid
+    treating a stale process as healthy.
+    """
+    if action not in ("status", "start", "stop", "restart"):
+        raise ValueError("unsupported service action")
+    directory = str(cfg.get("service_dir") or "~/adb-team").strip()
+    command = "cd -- %s && python3 team_service.py %s" % (
+        shlex.quote(directory), shlex.quote(action))
+    ssh = login(cfg)
+    try:
+        _, stdout, stderr = ssh.exec_command(command, timeout=18)
+        output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
+        error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
+        code = stdout.channel.recv_exit_status()
+    finally:
+        ssh.close()
+    if code not in (0, 1):
+        detail = (error or output).splitlines()[-1:] or ["远程管理命令失败"]
+        raise TaskError(detail[0], refresh=True)
+    running = bool(code == 0 and output.startswith("running")) if action in (
+        "status", "stop") else bool(code == 0 and "started" in output.lower())
+    return {
+        "running": running,
+        "output": output,
+        "error": error,
+        "exit_code": code,
+    }
+
+
+def service_runtime(cfg):
+    """Read pid and log details without starting or stopping the service."""
+    directory = str(cfg.get("service_dir") or "~/adb-team").strip()
+    command = "cd -- %s && python3 team_service.py --json status" % shlex.quote(directory)
+    ssh = login(cfg)
+    try:
+        _, stdout, stderr = ssh.exec_command(command, timeout=12)
+        output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
+        error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
+        code = stdout.channel.recv_exit_status()
+    finally:
+        ssh.close()
+    if code:
+        raise TaskError((error or output or "无法读取服务运行信息").splitlines()[-1],
+                        refresh=True)
+    return json.loads(output)
 
 
 def exact(sock, n):
