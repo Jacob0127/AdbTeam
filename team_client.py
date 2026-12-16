@@ -465,6 +465,7 @@ class MainWindow(QMainWindow):
         self.new_key = ""
         self.closing = False
         self.fetching = False
+        self.login_succeeded = False
         self.bridge = Signals()
         self.bridge.note.connect(self.note)
         self.bridge.lease.connect(self.set_port)
@@ -477,6 +478,8 @@ class MainWindow(QMainWindow):
         self.tray = None
         self.switching_to = None
         self.pending_login = False
+        self.pending_password = ""
+        self.pending_token = ""
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -1132,7 +1135,8 @@ class MainWindow(QMainWindow):
         if self.closing:
             save_config(self.cfg, CONFIG)
             QApplication.instance().quit()
-        elif self.new_key:
+            return
+        if self.new_key:
             key, self.new_key = self.new_key, ""
             msg = ("首次连接 %s，请与管理员核对 SSH 主机指纹。\n\n%s\n\n确认信任并继续登录？"
                    % (self.endpoint, key))
@@ -1140,10 +1144,24 @@ class MainWindow(QMainWindow):
                 self.cfg["keys"][self.endpoint] = key
                 profile = self.current_profile()
                 profile["fingerprint"] = key
+                profile["password"] = self.pending_password
+                profile["token"] = self.pending_token
                 self.save_profile(profile)
                 self.toggle()
             else:
-                self.note("已取消登录")
+                self.clear_transient_credentials(int(self.cfg.get("active", -1)))
+                save_config(self.cfg, CONFIG)
+                self.note("已取消登录，未保存的密码和团队口令已清空")
+            return
+        # Any failed attempt or manual logout ends the in-memory credential
+        # lifetime unless the user chose to save it.
+        self.clear_transient_credentials(int(self.cfg.get("active", -1)))
+        save_config(self.cfg, CONFIG)
+        if self.login_succeeded:
+            self.note("已退出登录，未保存的密码和团队口令已清空")
+        else:
+            self.note("登录失败，未保存的密码和团队口令已清空", True)
+        self.login_succeeded = False
 
     def confirm(self, title, text):
         dialog = QDialog(self)
@@ -1243,6 +1261,9 @@ class MainWindow(QMainWindow):
         if cfg.get("token", "").startswith("dpapi:"):
             cfg["token"] = unprotect_secret(cfg["token"])
         self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
+        self.pending_password = cfg.get("password", "")
+        self.pending_token = cfg.get("token", "")
+        self.login_succeeded = False
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
         for widget in (self.advanced, self.server_scroll, self.batch_delete):
             widget.setEnabled(False)
@@ -1279,6 +1300,7 @@ class MainWindow(QMainWindow):
         cfg_host = self.current_profile().get("host", "")
         if not self.auth:
             self.auth = True
+            self.login_succeeded = True
             self.enter.setText("退出登录")
             try:
                 ROOT.mkdir(exist_ok=True, parents=True)
