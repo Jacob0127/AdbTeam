@@ -155,6 +155,54 @@ class Validation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_interval(value)
 
+    def test_login_request_scopes_credentials_prompt(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        class DummyWorker:
+            def __init__(self, config, signals):
+                self.stop = threading.Event()
+
+            def start(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        original_worker = team_client.Worker
+        original_prompt = team_client.MainWindow.ask_save_credentials
+        original_save = team_client.save_config
+        calls = []
+        window = None
+        try:
+            team_client.Worker = DummyWorker
+            team_client.MainWindow.ask_save_credentials = \
+                lambda self, profile: calls.append(profile) or False
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [{
+                "name": "test", "host": "127.0.0.1", "ssh_user": "test",
+                "ssh_port": 22, "api_port": 8000, "token": "token",
+                "password": "password", "adb": "adb", "save_credentials": False,
+            }]
+            window.cfg["active"] = 0
+
+            window.toggle()
+            self.assertEqual(len(calls), 1)
+
+            window.worker = None
+            window.login_request.resume_after_host_confirmation = True
+            window.toggle()
+            self.assertEqual(len(calls), 1)
+        finally:
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+            team_client.Worker = original_worker
+            team_client.MainWindow.ask_save_credentials = original_prompt
+            team_client.save_config = original_save
+
 
 class Integration(unittest.TestCase):
     def setUp(self):

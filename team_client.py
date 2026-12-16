@@ -36,6 +36,17 @@ class Signals(QObject):
     devices = pyqtSignal(str, str)
 
 
+class LoginRequest:
+    """In-memory login state for one user attempt across an SSH host-key confirmation."""
+
+    def __init__(self):
+        self.active = False
+        self.endpoint = ""
+        self.save_choice = False
+        self.prompted = False
+        self.resume_after_host_confirmation = False
+
+
 class Worker(threading.Thread):
     def __init__(self, cfg, signals):
         super().__init__(daemon=True)
@@ -480,8 +491,7 @@ class MainWindow(QMainWindow):
         self.pending_login = False
         self.pending_password = ""
         self.pending_token = ""
-        self.credential_prompt_done = False
-        self.credential_save_choice = False
+        self.login_request = LoginRequest()
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -645,8 +655,9 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table_header = self.table.horizontalHeader()
+        table_header.setStretchLastSection(False)
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for i, width in [(0, 82), (1, 110), (5, 160)]:
+        for i, width in [(0, 72), (1, 90), (5, 156), (4, 170)]:
             table_header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(i, width)
         board_layout.addWidget(self.table, 1)
@@ -1149,6 +1160,7 @@ class MainWindow(QMainWindow):
                 profile["password"] = self.pending_password
                 profile["token"] = self.pending_token
                 self.save_profile(profile)
+                self.login_request.resume_after_host_confirmation = True
                 self.toggle()
             else:
                 self.clear_transient_credentials(int(self.cfg.get("active", -1)))
@@ -1164,7 +1176,7 @@ class MainWindow(QMainWindow):
         else:
             self.note("登录失败，未保存的密码和团队口令已清空", True)
         self.login_succeeded = False
-        self.credential_prompt_done = False
+        self.login_request = LoginRequest()
 
     def confirm(self, title, text):
         dialog = QDialog(self)
@@ -1223,8 +1235,10 @@ class MainWindow(QMainWindow):
         return save_box.isChecked()
 
     def toggle(self):
-        if not self.new_key and not self.pending_login:
-            self.credential_prompt_done = False
+        resuming = self.login_request.resume_after_host_confirmation
+        self.login_request.resume_after_host_confirmation = False
+        if not resuming and not self.new_key and not self.pending_login:
+            self.login_request = LoginRequest()
         if not self.cfg.get("servers"):
             self.note("尚未配置服务器，请点击 + 新增连接", True)
             self.pending_login = True
@@ -1250,14 +1264,19 @@ class MainWindow(QMainWindow):
             self.pending_login = True
             self.edit_profile(index)
             return
-        if not self.credential_prompt_done:
+        endpoint = "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
+        if not self.login_request.active or self.login_request.endpoint != endpoint:
+            self.login_request = LoginRequest()
+            self.login_request.active = True
+            self.login_request.endpoint = endpoint
+        if not self.login_request.prompted:
             save_choice = self.ask_save_credentials(profile)
             if save_choice is None:
-                self.credential_prompt_done = False
+                self.login_request = LoginRequest()
                 return
-            self.credential_prompt_done = True
-            self.credential_save_choice = bool(save_choice)
-        save_choice = self.credential_save_choice
+            self.login_request.prompted = True
+            self.login_request.save_choice = bool(save_choice)
+        save_choice = self.login_request.save_choice
         profile["save_credentials"] = bool(save_choice)
         if save_choice:
             profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
@@ -1364,10 +1383,10 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i, j, item)
             if state == "free":
                 action = button("连接", lambda _, n=p: self.connect_port(n), "free")
-                action.setMinimumWidth(72)
+                action.setFixedSize(86, 30)
             elif state == "used":
                 action = button("强制转发", lambda _, n=p, o=owner: self.connect_port(n, o), "danger")
-                action.setMinimumWidth(92)
+                action.setFixedSize(102, 30)
             else:
                 action = label("转发中" if state == "mine" else "不可用", "small")
                 action.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1375,8 +1394,10 @@ class MainWindow(QMainWindow):
                 action.setEnabled(can)
             cell = QWidget()
             row_box = QHBoxLayout(cell)
-            row_box.setContentsMargins(4, 4, 4, 4)
+            row_box.setContentsMargins(8, 4, 8, 4)
+            row_box.addStretch()
             row_box.addWidget(action)
+            row_box.addStretch()
             self.table.setCellWidget(i, 5, cell)
         self.fit_rows()
 
@@ -1435,9 +1456,13 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     if "--self-test" in sys.argv:
         win = MainWindow(offline=True)
-        win.show()
-        app.processEvents()
-        return 0 if win.table.columnCount() == 6 and not win.auto.isEnabled() else 1
+        try:
+            win.show()
+            app.processEvents()
+            return 0 if win.table.columnCount() == 6 and not win.auto.isEnabled() else 1
+        finally:
+            win.closing = True
+            win.close()
     ROOT.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(ROOT / "client.lock"))
     if not lock.tryLock(150):
