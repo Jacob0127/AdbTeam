@@ -165,36 +165,6 @@ class Validation(unittest.TestCase):
 
     def test_profile_dialog_enter_saves(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6.QtWidgets import QApplication
-        import team_client
-
-        app = QApplication.instance() or QApplication([])
-        original_exec = team_client.QDialog.exec
-        try:
-            def interactive_exec(dialog):
-                fields = dialog.findChildren(team_client.QLineEdit)
-                values = ["127.0.0.1", "test", "user", "password"]
-                for field, value in zip(fields, values):
-                    field.setText(value)
-                QTest.keyClick(fields[0], team_client.Qt.Key.Key_Return)
-                return dialog.result()
-
-            team_client.QDialog.exec = interactive_exec
-            window = team_client.MainWindow(offline=True)
-            try:
-                data = window.profile_dialog()
-                self.assertIsNotNone(data)
-                self.assertEqual(data["host"], "127.0.0.1")
-            finally:
-                window.closing = True
-                window.close()
-                window.deleteLater()
-                app.processEvents()
-        finally:
-            team_client.QDialog.exec = original_exec
-
-    def test_profile_dialog_enter_saves(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit
         import team_client
 
@@ -229,6 +199,11 @@ class Validation(unittest.TestCase):
         finally:
             QDialog.exec = original_exec
             team_client.validate_profile = original_validate
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
             if window is not None:
                 window.closing = True
                 window.close()
