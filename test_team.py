@@ -142,6 +142,82 @@ class Echo:
 
 
 class Validation(unittest.TestCase):
+    def test_update_manifest_and_download_integrity(self):
+        import io
+        import team_update
+
+        payload = b"verified executable bytes"
+        asset = "AdbForwardTeam.exe"
+        admin_asset = "AdbForwardAdmin.exe"
+        manifest = {
+            "version": "9.8.7",
+            "notes": "test notes",
+            "assets": {
+                asset: {
+                    "url": "https://github.com/%s/releases/download/v9.8.7/%s" %
+                           (team_update.REPOSITORY, asset),
+                    "sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                    "size": len(payload),
+                },
+                admin_asset: {
+                    "url": "https://github.com/%s/releases/download/v9.8.7/%s" %
+                           (team_update.REPOSITORY, admin_asset),
+                    "sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                    "size": len(payload),
+                },
+            },
+        }
+        manifest_text = json.dumps(manifest).encode()
+
+        class Response:
+            def __init__(self, body):
+                self.body = io.BytesIO(body)
+                self.headers = {"Content-Length": str(len(body))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.body.close()
+
+            def read(self, size=-1):
+                return self.body.read(size)
+
+        def opener(request, timeout=0):
+            body = manifest_text if request.full_url == team_update.MANIFEST_URL else payload
+            return Response(body)
+
+        release = team_update.check_for_update("team", "1.0.0", opener)
+        self.assertEqual(release["version"], "9.8.7")
+        path = team_update.download_update("team", release, opener)
+        try:
+            from pathlib import Path
+            self.assertEqual(Path(path).read_bytes(), payload)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    def test_update_rejects_untrusted_asset(self):
+        import team_update
+        with self.assertRaises(team_update.UpdateError):
+            team_update.normalize_manifest({
+                "version": "2.0.0", "assets": {
+                    "AdbForwardTeam.exe": {
+                        "url": "https://evil.example/update.exe",
+                        "sha256": "0" * 64, "size": 1,
+                    }
+                },
+            })
+        with self.assertRaises(team_update.UpdateError):
+            team_update.normalize_manifest({
+                "version": "2.0.0", "assets": {
+                    "AdbForwardTeam.exe": {
+                        "url": "https://github.com/%s/releases/download/v2/%s" %
+                               (team_update.REPOSITORY, "AdbForwardTeam.exe"),
+                        "sha256": "not-a-hash", "size": 1,
+                    }
+                },
+            })
+
     def test_client_login_failure_keeps_specific_error(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
@@ -149,6 +225,15 @@ class Validation(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         original_save = team_client.save_config
+        original_checker = team_client.UpdateChecker
+        team_client.UpdateChecker = lambda *args, **kwargs: type(
+            "SilentUpdater", (), {"signals": type(
+                "Signals", (), {"available": type("Signal", (), {"connect": lambda *a: None})(),
+                "up_to_date": type("Signal", (), {"connect": lambda *a: None})(),
+                "failed": type("Signal", (), {"connect": lambda *a: None})(),
+                "progress": type("Signal", (), {"connect": lambda *a: None})(),
+                "downloaded": type("Signal", (), {"connect": lambda *a: None})(),
+            })()})()
         window = team_client.MainWindow(offline=True)
         try:
             team_client.save_config = lambda *args, **kwargs: None
@@ -157,6 +242,7 @@ class Validation(unittest.TestCase):
             self.assertIn("SSH 登录失败", window.notice.text())
             self.assertIn("已清空", window.notice.text())
         finally:
+            team_client.UpdateChecker = original_checker
             team_client.save_config = original_save
             window.closing = True
             window.close()

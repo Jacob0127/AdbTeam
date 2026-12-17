@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QObject, pyqtSignal
+from PyQt6.QtCore import Qt, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -23,10 +23,12 @@ from team_link import (
     Link, NewHost, RequestError, TaskError, login, remote_service,
     service_status,
 )
+from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
     normalize_config, protect_secret, save_config, unprotect_secret, validate_profile,
 )
+from version import APP_VERSION
 
 ROOT = Path.home() / ".adb-team"
 ADMIN_CONFIG = ROOT / "admin.json"
@@ -221,7 +223,7 @@ def button(text, slot, kind=""):
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
-        self.setWindowTitle("ADB Team  ·  服务管理控制台（管理员专用）")
+        self.setWindowTitle("ADB Team %s  ·  服务管理控制台（管理员专用）" % APP_VERSION)
         self.setWindowIcon(badge_icon())
         self.resize(1240, 800)
         self.setMinimumSize(1000, 650)
@@ -237,12 +239,21 @@ class MainWindow(QMainWindow):
         self.service_running = False
         self.service_completed = 0
         self.service_total = 0
+        self.pending_update = None
+        self.update_prompt_open = False
+        self.update_check_manual = False
+        self.updater = UpdateChecker("admin", APP_VERSION, self)
+        self.updater.signals.available.connect(self.update_available)
+        self.updater.signals.up_to_date.connect(self.update_up_to_date)
+        self.updater.signals.failed.connect(self.update_failed)
         self.server_row_widgets = []
         self.server_checks = []
         self.build()
         self.refresh_profiles()
         self.render_service_metrics()
         self.render_service_table()
+        if not offline:
+            QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
 
     def build(self):
         root = QWidget()
@@ -330,7 +341,11 @@ class MainWindow(QMainWindow):
                                    "dangerSmall")
         self.service_toggle = button("全部开启", lambda: self.service_all(True),
                                      "primary")
-        for control in (self.service_refresh, self.service_stop, self.service_toggle):
+        self.update_button = button("检查更新",
+                                    lambda: self.check_updates(auto=False),
+                                    "secondary")
+        for control in (self.service_refresh, self.service_stop, self.service_toggle,
+                        self.update_button):
             header.addWidget(control)
         body.addLayout(header)
 
@@ -868,6 +883,58 @@ class MainWindow(QMainWindow):
         self.service_note.setToolTip(message)
         self.service_note.setStyleSheet("color:%s" %
                                         ("#b5431c" if error else "#426184"))
+
+    def check_updates(self, auto=False):
+        self.update_check_manual = not auto
+        if self.pending_update:
+            self.prompt_update()
+            return
+        self.update_button.setEnabled(False)
+        self.update_button.setText("正在检查…")
+        self.updater.check()
+
+    def update_available(self, release):
+        self.pending_update = release
+        self.update_button.setEnabled(True)
+        self.update_button.setText("安装更新 %s" % release["version"])
+        self.note("发现管理端新版本 %s，可点击“安装更新 %s”。" %
+                  (release["version"], release["version"]))
+        if self.isVisible() or self.update_check_manual:
+            self.show_window()
+            self.prompt_update()
+
+    def update_up_to_date(self, version):
+        self.update_button.setEnabled(True)
+        self.update_button.setText("检查更新")
+        if self.update_check_manual:
+            QMessageBox.information(self, "检查更新",
+                                    "当前已是最新版本（%s）。" % version)
+
+    def update_failed(self, message):
+        self.update_button.setEnabled(True)
+        self.update_button.setText("检查更新")
+        if self.update_check_manual:
+            QMessageBox.warning(self, "检查更新", message)
+
+    def prompt_update(self):
+        if not self.pending_update or self.update_prompt_open:
+            return
+        self.update_prompt_open = True
+        dialog = UpdateDialog(self.updater, self.pending_update, self)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            path = dialog.downloaded_path
+        finally:
+            self.update_prompt_open = False
+        if not accepted or not path:
+            return
+        try:
+            launch_installer(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "更新失败", str(exc))
+            return
+        self.hide()
+        QApplication.instance().quit()
 
 
 def test_service_snapshot(profile, status_error=False):

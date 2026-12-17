@@ -1,0 +1,70 @@
+name: Release Windows clients
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-team.txt
+
+      - name: Verify application version
+        shell: pwsh
+        run: |
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          if ("v$version" -ne "$env:GITHUB_REF_NAME") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version.py ($version)"
+          }
+
+      - name: Run tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python test_team.py
+
+      - name: Build applications
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm AdbForwardTeam.spec
+          if ($LASTEXITCODE -ne 0) { throw "AdbForwardTeam build failed" }
+          python -m PyInstaller --noconfirm AdbForwardAdmin.spec
+          if ($LASTEXITCODE -ne 0) { throw "AdbForwardAdmin build failed" }
+          python -m zipfile -c dist\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md
+          if ($LASTEXITCODE -ne 0) { throw "Server archive build failed" }
+
+      - name: Create update manifest
+        shell: pwsh
+        run: |
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          $notes = "Windows 客户端与管理端自动更新。详见本次 Release 说明。"
+          python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            dist\AdbForwardTeam.exe `
+            dist\AdbForwardAdmin.exe `
+            dist\adb-team-server.zip `
+            dist\update.json `
+            --repo $env:GITHUB_REPOSITORY `
+            --title "ADB Team $env:GITHUB_REF_NAME" `
+            --generate-notes `
+            --latest

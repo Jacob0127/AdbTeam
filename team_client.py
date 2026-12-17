@@ -17,11 +17,13 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from team_link import Link, NewHost, RequestError, TaskError, devices, login
+from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_INTERVAL, DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
     normalize_config, protect_secret, save_config, set_startup, unprotect_secret,
     validate_interval, validate_profile,
 )
+from version import APP_VERSION
 
 
 ROOT = Path.home() / ".adb-team"
@@ -501,7 +503,7 @@ def card(parent, stretch=0):
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
-        self.setWindowTitle("ADB Team  ·  多人设备转发")
+        self.setWindowTitle("ADB Team %s  ·  多人设备转发" % APP_VERSION)
         self.setWindowIcon(badge_icon())
         self.resize(1180, 800)
         self.setMinimumSize(970, 650)
@@ -531,6 +533,13 @@ class MainWindow(QMainWindow):
         self.pending_login = False
         self.pending_password = ""
         self.login_request = LoginRequest()
+        self.pending_update = None
+        self.update_prompt_open = False
+        self.update_check_manual = False
+        self.updater = UpdateChecker("team", APP_VERSION, self)
+        self.updater.signals.available.connect(self.update_available)
+        self.updater.signals.up_to_date.connect(self.update_up_to_date)
+        self.updater.signals.failed.connect(self.update_failed)
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -546,6 +555,7 @@ class MainWindow(QMainWindow):
             self.timer.start(int(self.options["device_interval"]) * 1000)
             self.setup_tray()
             self.check_devices()
+            QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
 
     def build(self):
         root = QWidget()
@@ -630,6 +640,10 @@ class MainWindow(QMainWindow):
         side.addWidget(self.enter)
         self.advanced = button("设置", self.settings, "sidebarButton")
         side.addWidget(self.advanced)
+        self.update_button = button("检查更新",
+                                    lambda: self.check_updates(auto=False),
+                                    "sidebarButton")
+        side.addWidget(self.update_button)
 
         content = QWidget()
         content.setObjectName("content")
@@ -1064,15 +1078,22 @@ class MainWindow(QMainWindow):
             menu = QMenu()
             menu.addAction("打开主窗口", self.show_window)
             menu.addAction("设置", self.settings)
+            menu.addAction("检查更新", lambda: self.check_updates(auto=False))
             menu.addSeparator()
             menu.addAction("退出 ADB Team", self.quit_app)
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(self.tray_activated)
+            self.tray.messageClicked.connect(self.tray_message_clicked)
             self.tray.show()
 
     def tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self.show_window()
+
+    def tray_message_clicked(self):
+        self.show_window()
+        if self.pending_update:
+            QTimer.singleShot(0, self.prompt_update)
 
     def show_window(self):
         self.showNormal()
@@ -1200,6 +1221,67 @@ class MainWindow(QMainWindow):
             self.confirm("设置保存失败", "无法更新 Windows 开机自启设置。")
         save_config(self.cfg, CONFIG)
         self.timer.setInterval(new_interval * 1000)
+
+    def check_updates(self, auto=False):
+        self.update_check_manual = not auto
+        if self.pending_update:
+            self.prompt_update()
+            return
+        self.update_button.setEnabled(False)
+        self.update_button.setText("正在检查…")
+        self.updater.check()
+
+    def update_available(self, release):
+        self.pending_update = release
+        self.update_button.setEnabled(True)
+        self.update_button.setText("安装更新 %s" % release["version"])
+        if self.isVisible() or self.update_check_manual:
+            self.show_window()
+            self.prompt_update()
+        elif self.tray:
+            self.tray.showMessage(
+                "ADB Team 有新版本", "点击安装 %s，转发会在替换期间短暂重连。" %
+                release["version"], QSystemTrayIcon.MessageIcon.Information, 12000)
+
+    def update_up_to_date(self, version):
+        self.update_button.setEnabled(True)
+        self.update_button.setText("检查更新")
+        if self.update_check_manual:
+            QMessageBox.information(self, "检查更新",
+                                    "当前已是最新版本（%s）。" % version)
+
+    def update_failed(self, message):
+        self.update_button.setEnabled(True)
+        self.update_button.setText("检查更新")
+        if self.update_check_manual:
+            QMessageBox.warning(self, "检查更新", message)
+
+    def prompt_update(self):
+        if not self.pending_update or self.update_prompt_open:
+            return
+        self.update_prompt_open = True
+        dialog = UpdateDialog(self.updater, self.pending_update, self)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            path = dialog.downloaded_path
+        finally:
+            self.update_prompt_open = False
+        if not accepted or not path:
+            return
+        background = ("--background" in sys.argv or
+                      self.options.get("start_with_windows", False))
+        try:
+            launch_installer(path, background=background)
+        except Exception as exc:
+            QMessageBox.warning(self, "更新失败", str(exc))
+            return
+        self.closing = True
+        if self.worker:
+            self.worker.stop.set()
+        save_config(self.cfg, CONFIG)
+        if self.tray:
+            self.tray.hide()
+        QApplication.instance().quit()
 
     def note(self, msg, error=False):
         self.notice.setText(msg)

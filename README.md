@@ -544,10 +544,33 @@ Remove-Item Env:TEAM_TEST_ADB
 
 ### 发布
 
-将以下文件作为 GitHub Releases 附件发布：
+发布通过 GitHub Actions 自动完成。更新客户端前，先修改 `version.py` 中的
+`APP_VERSION`，然后提交并推送与版本完全一致的标签：
+
+```text
+git tag v1.1.2
+git push origin v1.1.2
+```
+
+标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
+`AdbForwardAdmin.exe`、生成服务端压缩包，并发布：
 
 - `AdbForwardTeam.exe`
+- `AdbForwardAdmin.exe`
 - `adb-team-server.zip`
+- `update.json`（版本、更新说明和 SHA-256 校验值）
+
+两个 Windows 程序会在启动后自动检查最新的 GitHub Release。发现版本高于本机后，
+会提示更新内容；用户确认后程序下载新版本、验证 SHA-256，再通过隐藏的 PowerShell
+替换脚本退出当前进程并重新启动。若当前 EXE 所在的安装目录需要管理员权限才能写入，
+Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。普通成员只需保留第一次分发的 EXE，之后直接在
+应用侧边栏或菜单点击“检查更新”。管理员端也可在顶部点击“检查更新”。
+
+若需要手工创建发布清单，可在两个 EXE 已生成后运行：
+
+```text
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.2 --version 1.1.2 --dist dist --notes "更新说明"
+```
 
 不要发布个人配置、SSH 密钥或日志。
 
