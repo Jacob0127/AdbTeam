@@ -1,3 +1,3 @@
 """Application version shared by the packaged clients and release tooling."""
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
