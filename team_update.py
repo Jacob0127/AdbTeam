@@ -171,6 +171,23 @@ $log = Join-Path $PSScriptRoot "update.log"
 function Write-Log([string]$Message) {
     "$(Get-Date -Format o) $Message" | Add-Content -LiteralPath $log -Encoding UTF8
 }
+function Start-UpdatedApp {
+    $launch = @{
+        FilePath = $Target
+        WorkingDirectory = (Split-Path $Target -Parent)
+    }
+    if ($RunArguments) { $launch.ArgumentList = $RunArguments }
+    # The old one-file bootloader may export loader-specific variables. Do not
+    # let the replacement inherit them; a fresh Explorer-like environment makes
+    # the new bootloader extract and load its own Python runtime cleanly.
+    $variables = [Environment]::GetEnvironmentVariables()
+    foreach ($name in @($variables.Keys)) {
+        if ($name -match '^(TCL_LIBRARY|TK_LIBRARY|PYTHONHOME|PYTHONPATH|_MEIPASS|_PYI_.*)$') {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Process @launch
+}
 try {
     # One-file applications can keep the executable image open for a moment
     # after the Python process exits, so retry the rename until it is free.
@@ -202,11 +219,7 @@ try {
     }
     if (-not $installed) { throw "无法替换程序文件" }
     Write-Log "Updated $Target from $Source"
-    if ($RunArguments) {
-        Start-Process -FilePath $Target -ArgumentList $RunArguments -WorkingDirectory (Split-Path $Target)
-    } else {
-        Start-Process -FilePath $Target -WorkingDirectory (Split-Path $Target)
-    }
+    Start-UpdatedApp
     Start-Sleep -Seconds 2
     Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
@@ -216,11 +229,7 @@ try {
         Copy-Item -LiteralPath $backup -Destination $Target -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $Target) {
-        if ($RunArguments) {
-            Start-Process -FilePath $Target -ArgumentList $RunArguments -WorkingDirectory (Split-Path $Target)
-        } else {
-            Start-Process -FilePath $Target -WorkingDirectory (Split-Path $Target)
-        }
+        Start-UpdatedApp
     }
 }
 '''

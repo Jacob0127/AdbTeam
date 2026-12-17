@@ -218,6 +218,14 @@ class Validation(unittest.TestCase):
                 },
             })
 
+    def test_update_launcher_clears_inherited_pyinstaller_environment(self):
+        import team_update
+
+        script = team_update.UPDATE_SCRIPT
+        self.assertIn("_MEIPASS", script)
+        self.assertIn("PYTHONHOME", script)
+        self.assertIn("Start-UpdatedApp", script)
+
     def test_client_login_failure_keeps_specific_error(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication

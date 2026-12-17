@@ -45,6 +45,19 @@ jobs:
           python -m zipfile -c dist\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md
           if ($LASTEXITCODE -ne 0) { throw "Server archive build failed" }
 
+      - name: Smoke test packaged applications
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          _MEIPASS: C:\nonexistent-old-runtime
+          PYTHONHOME: C:\nonexistent-old-runtime
+          PYTHONPATH: C:\nonexistent-old-runtime
+        run: |
+          $team = Start-Process .\dist\AdbForwardTeam.exe -ArgumentList "--self-test" -PassThru -Wait
+          if ($team.ExitCode -ne 0) { throw "AdbForwardTeam.exe self-test failed" }
+          $admin = Start-Process .\dist\AdbForwardAdmin.exe -ArgumentList "--self-test" -PassThru -Wait
+          if ($admin.ExitCode -ne 0) { throw "AdbForwardAdmin.exe self-test failed" }
+
       - name: Create update manifest
         shell: pwsh
         run: |
