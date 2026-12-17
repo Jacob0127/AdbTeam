@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "验证客户端与管理端自动更新流程。更新后会显示 1.1.6。"
+          $notes = "修复管理端启动检查更新时闪退的问题。更新后会显示 1.1.7。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
