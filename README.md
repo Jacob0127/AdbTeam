@@ -315,27 +315,10 @@ adb -H 127.0.0.1 -P 5031 devices -l
 
 只在双方明确沟通后使用。被接管后的旧客户端不能自动抢回原端口。
 
-## 定时自动关闭
+## 服务启停
 
-服务端默认每 2 小时检查一次。检查时如果所有 ADB 端口都空闲，则自动停止服务；如果仍有任何端口被占用，则本次检查跳过。
-
-```bash
-# 默认每 2 小时检查
-python3 team_server.py
-
-# 改成每 30 分钟检查
-python3 team_server.py --auto-stop-after 1800
-
-# 关闭自动关闭
-python3 team_server.py --auto-stop-after 0
-```
-
-后台服务修改参数后需要重启：
-
-```bash
-python3 team_service.py restart --auto-stop-after 1800
-python3 team_service.py restart --auto-stop-after 0
-```
+服务端不会按空闲时间自动退出，只由管理员通过管理端或
+`python3 team_service.py stop` 主动停止。
 
 ## 动态端口池
 
@@ -348,7 +331,6 @@ python3 team_server.py \
   --scale-threshold 70 \
   --scale-step 50 \
   --scale-down-after 300
-  --auto-stop-after 7200
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -358,9 +340,8 @@ python3 team_server.py \
 | `--scale-threshold` | `70` | 使用率达到多少百分比时扩容 |
 | `--scale-step` | `50` | 每次扩容当前容量的百分比 |
 | `--scale-down-after` | `300` | 使用率低于 30% 持续多少秒后缩容，设为 `0` 可关闭自动缩容 |
-| `--auto-stop-after` | `7200` | 每隔多少秒检查一次；全部端口空闲时自动停止，默认 2 小时，`0` 表示关闭 |
 
-扩容只会启用候选列表中的后续端口；缩容只会关闭空闲的尾部端口，正在使用的端口不会被关闭。状态接口会返回 `capacity`、`maximum` 和 `usage_percent`。自动关闭开启时，服务会按照设定间隔检查，仅当全部端口空闲时停止。
+扩容只会启用候选列表中的后续端口；缩容只会关闭空闲的尾部端口，正在使用的端口不会被关闭。状态接口会返回 `capacity`、`maximum` 和 `usage_percent`。
 
 ## 自定义端口
 
@@ -552,8 +533,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.9
-git push origin v1.1.9
+git tag v1.1.10
+git push origin v1.1.10
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -573,7 +554,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.9 --version 1.1.9 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.10 --version 1.1.10 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。

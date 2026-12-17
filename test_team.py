@@ -629,11 +629,16 @@ class Validation(unittest.TestCase):
             team_service.filter_removed_args(
                 ["--port", "8123", "--token-file", "/tmp/token",
                  "--show-token", "--auto-stop-after", "0"]),
-            ["--port", "8123", "--auto-stop-after", "0"])
+            ["--port", "8123"])
         self.assertEqual(
             team_service.filter_removed_args(
                 ["--token-file=/tmp/token", "--ports", "5030,5031"]),
             ["--ports", "5030,5031"])
+        self.assertEqual(
+            team_service.filter_removed_args(
+                ["--port", "8123", "--auto-stop-after=1800",
+                 "--scale-down-after", "300"]),
+            ["--port", "8123", "--scale-down-after", "300"])
 
     def test_service_ui_bulk_completion(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

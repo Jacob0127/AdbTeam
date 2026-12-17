@@ -99,17 +99,19 @@ def remember_args(args):
 
 
 def filter_removed_args(args):
-    """Drop obsolete token options from previously persisted launch commands."""
+    """Drop obsolete options from previously persisted launch commands."""
     result = []
     skip = False
     for value in args:
         if skip:
             skip = False
             continue
-        if value == "--token-file":
+        if value in ("--token-file", "--auto-stop-after"):
             skip = True
             continue
-        if str(value).startswith("--token-file=") or value == "--show-token":
+        if (str(value).startswith("--token-file=") or
+                str(value).startswith("--auto-stop-after=") or
+                value == "--show-token"):
             continue
         result.append(value)
     return result
@@ -170,8 +172,6 @@ def start(args):
     print("ADB Team started (pid %s)" % process.pid)
     print("View status: python3 team_service.py status")
     print("Stop service: python3 team_service.py stop")
-    print("Auto-stop: default 7200 seconds; disable: --auto-stop-after 0")
-    print("Change interval: python3 team_service.py restart --auto-stop-after 1800")
     print("Log: %s" % LOG_FILE)
     return 0
 

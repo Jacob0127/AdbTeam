@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端和客户端限制为单用户单实例运行；重复启动会提示使用已有托盘实例。更新后会显示 1.1.9。"
+          $notes = "移除服务端空闲定时自动关闭；服务仅由管理员通过管理端或命令行主动启停。更新后会显示 1.1.10。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
