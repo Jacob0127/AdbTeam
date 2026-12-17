@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端支持记住管理员账号密码、自动登录，以及关闭时选择最小化到托盘或退出；同时修复密码保存的 Windows 加密兼容性。更新后会显示 1.1.8。"
+          $notes = "管理端和客户端限制为单用户单实例运行；重复启动会提示使用已有托盘实例。更新后会显示 1.1.9。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

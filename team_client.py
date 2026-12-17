@@ -1628,7 +1628,13 @@ def main():
     ROOT.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(ROOT / "client.lock"))
     if not lock.tryLock(150):
-        QMessageBox.information(None, "ADB Team", "当前用户已启动客户端，请从系统托盘打开。")
+        notice = QMessageBox()
+        notice.setWindowTitle("ADB Team 已在运行")
+        notice.setText("当前用户已启动客户端，请从系统托盘打开。")
+        notice.setInformativeText("下次双击图标也会继续使用这一个实例。")
+        notice.setStandardButtons(QMessageBox.StandardButton.Ok)
+        QTimer.singleShot(2500, notice.accept)
+        notice.exec()
         return 1
     win = MainWindow()
     if "--background" not in sys.argv:

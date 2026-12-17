@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -1101,13 +1101,27 @@ def main():
             win.hide()
             win.deleteLater()
             app.processEvents()
-    if not require_admin_login():
-        return 1
     ROOT.mkdir(parents=True, exist_ok=True)
-    win = MainWindow()
+    lock = QLockFile(str(ROOT / "admin.lock"))
+    if not lock.tryLock(150):
+        QMessageBox.information(
+            None, "ADB Team 管理端",
+            "当前用户已启动管理端，请从系统托盘打开，或先退出已有实例。")
+        return 1
+    if not require_admin_login():
+        lock.unlock()
+        return 1
+    try:
+        win = MainWindow()
+    except Exception:
+        lock.unlock()
+        raise
     if "--background" not in sys.argv:
         win.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        lock.unlock()
 
 
 if __name__ == "__main__":

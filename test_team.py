@@ -248,6 +248,15 @@ class Validation(unittest.TestCase):
         self.assertEqual(admin_settings({"options": {"close_action": "unsafe"}}),
                          {"options": {"close_action": "ask"}})
 
+    def test_admin_window_uses_single_instance_lock(self):
+        import inspect
+        import team_admin
+
+        source = inspect.getsource(team_admin.main)
+        self.assertIn('QLockFile', source)
+        self.assertIn('admin.lock', source)
+        self.assertIn('lock.unlock()', source)
+
     def test_update_launcher_clears_inherited_pyinstaller_environment(self):
         import team_update
 
@@ -587,6 +596,13 @@ class Validation(unittest.TestCase):
                 window.close()
                 window.deleteLater()
                 app.processEvents()
+
+    def test_client_main_uses_single_instance_lock(self):
+        import inspect
+        import team_client
+        source = inspect.getsource(team_client.main)
+        self.assertIn("client.lock", source)
+        self.assertIn("tryLock", source)
 
     def test_service_manager_detects_manual_process(self):
         import team_service
