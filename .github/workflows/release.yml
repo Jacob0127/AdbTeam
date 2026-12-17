@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端使用独立图标，与客户端和托盘图标区分。更新后会显示 1.1.11。"
+          $notes = "管理端服务状态表已运行的服务器会禁用开启按钮，日志提示仅在服务器条目上显示。更新后会显示 1.1.12。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

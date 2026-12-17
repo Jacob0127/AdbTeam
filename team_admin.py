@@ -426,7 +426,6 @@ class MainWindow(QMainWindow):
             table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
-        self.service_table.setToolTip("双击服务器可查看最近日志")
         body.addWidget(self.service_table, 1)
 
         note_bar = QFrame()
@@ -960,7 +959,10 @@ class MainWindow(QMainWindow):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if j == 2:
                     item.setForeground(QColor(colors.get(status, "#7b899d")))
-                item.setToolTip(str(value))
+                if j == 0:
+                    item.setToolTip("双击 %s 可查看最近服务日志" % values[0])
+                elif value not in (None, ""):
+                    item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
             cell = QWidget()
             row = QHBoxLayout(cell)
@@ -976,7 +978,7 @@ class MainWindow(QMainWindow):
                                "secondary")
                 stop = button("关闭", lambda _, n=i: self.service_action(n, False),
                               "danger")
-                start.setEnabled(not self.service_running)
+                start.setEnabled(not self.service_running and status != "运行中")
                 stop.setEnabled(not self.service_running and status == "运行中")
                 for control in (start, stop):
                     control.setFixedSize(76, 28)

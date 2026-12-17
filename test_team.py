@@ -727,7 +727,11 @@ class Validation(unittest.TestCase):
             cell = window.service_table.cellWidget(0, 8)
             buttons = cell.findChildren(team_admin.QPushButton)
             self.assertEqual([item.text() for item in buttons], ["开启", "关闭"])
-            self.assertTrue(all(item.isEnabled() for item in buttons))
+            self.assertFalse(buttons[0].isEnabled())
+            self.assertTrue(buttons[1].isEnabled())
+            self.assertEqual(window.service_table.toolTip(), "")
+            self.assertIn("双击 one 可查看最近服务日志",
+                          window.service_table.item(0, 0).toolTip())
             self.assertEqual(buttons[0].width(), 76)
             self.assertEqual(window.service_table.columnWidth(8), 178)
         finally:

@@ -218,6 +218,8 @@ DPAPI 加密后保存在当前 Windows 用户目录，不能直接在其他电�
 - 当前端口总数、空闲端口和使用中端口；
 - 失败原因和最近日志，双击服务器可查看。
 
+服务已处于“运行中”时，该行的“开启”按钮会置灰，避免重复启动；日志提示只出现在服务器条目上，表格空白区域不会显示操作提示。
+
 “全部开启”和“全部关闭”会先确认再执行，单台失败不影响其他服务器。关闭会终止该服务器上的现有转发，因此正在使用的服务器会短暂中断，客户端随后会尝试恢复原端口。
 
 管理员端会自动发现服务器上的 `team_service.py`：优先使用配置目录，其次读取正在运行的 `team_server.py` 路径，最后在常见目录有限深度搜索。每台服务器可在编辑时填写“服务目录”作为可选覆盖项。目录内必须包含 `team_service.py`，并且登录账号可读写该目录。管理端有独立的 SSH 主机指纹机制：首次连接某台服务器时状态会显示“待确认指纹”，核对指纹后点“确认指纹”即可，不会把管理端口开放到公网。
@@ -533,8 +535,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.11
-git push origin v1.1.11
+git tag v1.1.12
+git push origin v1.1.12
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -554,7 +556,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.11 --version 1.1.11 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.12 --version 1.1.12 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。
