@@ -242,6 +242,8 @@ adb -H 127.0.0.1 -P 5030 devices -l
 
 客户端以可滚动服务器列表管理多个连接。每个服务器占一行，可在行内点“设置”编辑，点“−”单独删除，勾选多行后点顶部“−”批量删除；右上角“+”新增连接。已登录时选择另一行会自动断开当前服务器并连接目标服务器。SSH 密码由每个服务器单独选择是否保存，切换服务器不会影响其他服务器。
 
+客户端留在系统托盘时，可右键选择“切换服务器（自动分配空闲端口）”，直接切换到目标服务器；登录成功后会自动占用一个空闲端口建立转发，不需要回到主窗口。
+
 设置中可以开启：
 
 - 开机自动启动
@@ -535,8 +537,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.12
-git push origin v1.1.12
+git tag v1.1.13
+git push origin v1.1.13
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -556,7 +558,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.12 --version 1.1.12 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.13 --version 1.1.13 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。

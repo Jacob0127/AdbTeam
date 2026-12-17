@@ -615,6 +615,87 @@ class Validation(unittest.TestCase):
         self.assertIn("client.lock", source)
         self.assertIn("tryLock", source)
 
+    def test_tray_server_menu_switches_and_auto_connects(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "主服务器", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1"},
+                {"name": "测试服务器", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2"},
+            ]
+            window.cfg["active"] = 0
+            window.tray_server_menu = team_client.QMenu(window)
+            window.rebuild_tray_server_menu()
+            actions = window.tray_server_menu.actions()
+            self.assertEqual([action.text() for action in actions],
+                             ["主服务器", "测试服务器"])
+            self.assertTrue(actions[0].isChecked())
+            switched = []
+            window.check_devices = lambda: None
+            window.toggle = lambda: switched.append(window.cfg["active"])
+            window.switch_server_from_tray(1)
+            QTest.qWait(20)
+            self.assertEqual(window.cfg["active"], 1)
+            self.assertTrue(window.auto_connect_after_switch)
+            self.assertEqual(switched, [1])
+        finally:
+            team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_tray_switch_connects_first_free_port(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from types import SimpleNamespace
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [{
+                "name": "目标服务器", "host": "127.0.0.1", "ssh_user": "one",
+                "ssh_port": 22, "api_port": 8000, "password": "p1",
+                "adb": "adb", "save_credentials": False,
+            }]
+            window.cfg["active"] = 0
+            commands = []
+            window.worker = SimpleNamespace(
+                stop=threading.Event(),
+                commands=SimpleNamespace(put=lambda item: commands.append(item)))
+            window.auth = False
+            window.auto_connect_after_switch = True
+            window.show_status({
+                "pool": {"total": 1, "free": 1, "used": 0,
+                         "ports": [{"port": 5030, "state": "free"}]},
+                "leases": [],
+            })
+            QTest.qWait(20)
+            self.assertTrue(window.auth)
+            self.assertEqual(commands, [("connect", None, "")])
+            self.assertFalse(window.auto_connect_after_switch)
+        finally:
+            team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_service_manager_detects_manual_process(self):
         import team_service
         original_read_pid = team_service.read_pid

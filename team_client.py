@@ -530,6 +530,7 @@ class MainWindow(QMainWindow):
         self.connected_index = None
         self.connected_endpoint = ""
         self.switching_to = None
+        self.auto_connect_after_switch = False
         self.pending_login = False
         self.pending_password = ""
         self.login_request = LoginRequest()
@@ -1075,8 +1076,10 @@ class MainWindow(QMainWindow):
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
             self.tray.setToolTip("ADB Team")
-            menu = QMenu()
+            menu = QMenu(self)
             menu.addAction("打开主窗口", self.show_window)
+            self.tray_server_menu = menu.addMenu("切换服务器（自动分配空闲端口）")
+            self.tray_server_menu.aboutToShow.connect(self.rebuild_tray_server_menu)
             menu.addAction("设置", self.settings)
             menu.addAction("检查更新", lambda: self.check_updates(auto=False))
             menu.addSeparator()
@@ -1085,6 +1088,46 @@ class MainWindow(QMainWindow):
             self.tray.activated.connect(self.tray_activated)
             self.tray.messageClicked.connect(self.tray_message_clicked)
             self.tray.show()
+
+    def rebuild_tray_server_menu(self):
+        menu = getattr(self, "tray_server_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        servers = self.cfg.get("servers", [])
+        if not servers:
+            empty = menu.addAction("暂无服务器")
+            empty.setEnabled(False)
+            return
+        active = int(self.cfg.get("active", -1))
+        for index, profile in enumerate(servers):
+            label = self.profile_text(profile)
+            if index == active and self.auth and self.port > 0:
+                label += "（正在使用）"
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(index == active)
+            action.setEnabled(not (index == active and self.auth and self.port > 0))
+            action.triggered.connect(
+                lambda checked=False, i=index: self.switch_server_from_tray(i))
+
+    def switch_server_from_tray(self, index):
+        if not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        active = int(self.cfg.get("active", -1))
+        if self.worker and index == active:
+            if self.auth and self.port > 0:
+                self.notify("ADB Team", "该服务器已经连接并占用端口 %s。" % self.port)
+            elif self.auth and not self.pending:
+                self.connect_port(None)
+            else:
+                self.notify("ADB Team", "正在登录或建立转发，请稍候。")
+            return
+        self.auto_connect_after_switch = True
+        self.notify("正在切换服务器", self.profile_text(self.cfg["servers"][index]))
+        self.select_profile(index)
+        if not self.worker:
+            QTimer.singleShot(0, self.toggle)
 
     def tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1488,6 +1531,7 @@ class MainWindow(QMainWindow):
         if not self.worker or self.worker.stop.is_set():
             return
         cfg_host = self.current_profile().get("host", "")
+        auto_connect = False
         if not self.auth:
             self.auth = True
             self.login_succeeded = True
@@ -1497,12 +1541,20 @@ class MainWindow(QMainWindow):
                 save_config(self.cfg, CONFIG)
             except OSError:
                 self.note("无法保存连接设置", True)
+            if self.auto_connect_after_switch:
+                self.auto_connect_after_switch = False
+                auto_connect = True
         self.snapshot = data
         self.state.setText("已登录 · " + cfg_host)
         pool = data["pool"]
         self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
                              (pool["total"], pool["free"], pool["used"]))
         self.render()
+        if auto_connect:
+            if pool.get("free"):
+                QTimer.singleShot(0, lambda: self.connect_port(None))
+            else:
+                self.notify("ADB Team", "服务器已登录，但目前没有空闲端口。")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
