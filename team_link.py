@@ -3,12 +3,14 @@ import base64
 import hashlib
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import socket
 import subprocess
 import threading
 import time
+import zipfile
 
 import paramiko
 
@@ -220,6 +222,169 @@ def service_status(cfg):
     state["version"] = str(state.get("version", ""))
     state["directory"] = directory
     return state
+
+
+SERVER_PACKAGE_FILES = ("team_server.py", "team_service.py", "ai_adb.py", "README.md")
+MAX_SERVER_PACKAGE_SIZE = 20 * 1024 * 1024
+
+
+def validate_server_package(path):
+    """Validate the release archive before uploading anything to a server."""
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        raise ValueError("未找到 adb-team-server.zip")
+    size = os.path.getsize(path)
+    if not 0 < size <= MAX_SERVER_PACKAGE_SIZE:
+        raise ValueError("服务端压缩包大小异常")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            missing = [name for name in SERVER_PACKAGE_FILES if name not in names]
+            if missing:
+                raise ValueError("服务端压缩包缺少：%s" % ", ".join(missing))
+            total = 0
+            for entry in archive.infolist():
+                normalized = entry.filename.replace("\\", "/")
+                if normalized.startswith("/") or ".." in normalized.split("/"):
+                    raise ValueError("服务端压缩包包含不安全路径")
+                total += entry.file_size
+            if total > 100 * 1024 * 1024:
+                raise ValueError("服务端压缩包解压后过大")
+            if archive.testzip() is not None:
+                raise ValueError("服务端压缩包已损坏")
+    except zipfile.BadZipFile:
+        raise ValueError("服务端压缩包格式无效")
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {"size": size, "sha256": digest.hexdigest()}
+
+
+REMOTE_UPDATE_PACKAGE = r'''
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+required = ("team_server.py", "team_service.py", "ai_adb.py", "README.md")
+root = Path.cwd().resolve()
+archive_path = Path(os.environ["ADB_UPDATE_ZIP"])
+token = "%s-%s" % (int(time.time()), os.getpid())
+stage = root / (".adb-team-update-" + token)
+backup = root / (".adb-team-backup-" + time.strftime("%Y%m%d-%H%M%S"))
+
+def run(*args):
+    return subprocess.run(
+        [sys.executable] + list(args), cwd=str(root),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True, timeout=60)
+
+def is_running():
+    result = run("team_service.py", "status")
+    return result.returncode == 0 and result.stdout.strip().lower().startswith("running")
+
+was_running = is_running()
+try:
+    with zipfile.ZipFile(str(archive_path)) as archive:
+        names = set(archive.namelist())
+        missing = [name for name in required if name not in names]
+        if missing:
+            raise RuntimeError("压缩包缺少文件：%s" % ", ".join(missing))
+        stage.mkdir()
+        for name in required:
+            value = archive.read(name)
+            if len(value) > 100 * 1024 * 1024:
+                raise RuntimeError("压缩包文件过大：%s" % name)
+            (stage / name).write_bytes(value)
+    if was_running:
+        stopped = run("team_service.py", "stop")
+        if stopped.returncode != 0:
+            raise RuntimeError((stopped.stderr or stopped.stdout or "停止旧服务失败").strip())
+    try:
+        backup.mkdir()
+        for name in required:
+            target = root / name
+            if target.is_file():
+                shutil.copy2(str(target), str(backup / name))
+        for name in required:
+            temporary = root / (name + ".update")
+            shutil.copy2(str(stage / name), str(temporary))
+            os.replace(str(temporary), str(root / name))
+        if was_running:
+            started = run("team_service.py", "start")
+            healthy = False
+            for unused in range(10):
+                if started.returncode == 0 and is_running():
+                    healthy = True
+                    break
+                time.sleep(.3)
+            if not healthy:
+                raise RuntimeError((started.stderr or started.stdout or "新服务启动失败").strip())
+    except Exception:
+        for name in required:
+            old = backup / name
+            if old.is_file():
+                shutil.copy2(str(old), str(root / name))
+        if was_running:
+            run("team_service.py", "stop")
+            run("team_service.py", "start")
+        raise
+    print(json.dumps({
+        "running": is_running(), "was_running": was_running,
+        "directory": str(root), "backup": str(backup),
+    }, ensure_ascii=False))
+finally:
+    try:
+        archive_path.unlink()
+    except OSError:
+        pass
+    shutil.rmtree(str(stage), ignore_errors=True)
+'''
+
+
+def update_server_package(cfg, package_path):
+    """Upload and atomically replace the service package, with rollback on failure."""
+    info = validate_server_package(package_path)
+    ssh = login(cfg)
+    remote_zip = ""
+    try:
+        directory, error = resolve_service_directory_connection(
+            ssh, cfg.get("service_dir"))
+        if error:
+            raise TaskError(error, refresh=False)
+        remote_zip = posixpath.join(
+            directory, ".adb-team-update-%s-%s.zip" % (int(time.time()), os.getpid()))
+        sftp = ssh.open_sftp()
+        try:
+            sftp.put(os.fspath(package_path), remote_zip)
+        finally:
+            sftp.close()
+        command = "cd -- %s && ADB_UPDATE_ZIP=%s python3 -c %s" % (
+            remote_directory(directory), shlex.quote(remote_zip),
+            shlex.quote(REMOTE_UPDATE_PACKAGE))
+        _, stdout, stderr = ssh.exec_command(command, timeout=120)
+        output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
+        error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
+        code = stdout.channel.recv_exit_status()
+    except NewHost:
+        raise
+    finally:
+        ssh.close()
+    if code != 0:
+        detail = (error or output or "服务端更新失败").splitlines()[-1]
+        raise TaskError(detail, refresh=True, output=output, error=error)
+    try:
+        result = json.loads(output.splitlines()[-1])
+    except (ValueError, IndexError):
+        raise TaskError("服务端更新结果无法解析", refresh=True,
+                        output=output, error=error)
+    result.update(info)
+    return result
 
 
 def exact(sock, n):

@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "客户端托盘菜单新增服务器切换，可后台切换并自动分配空闲端口。更新后会显示 1.1.13。"
+          $notes = "管理端新增一键更新服务端：自动上传、备份、替换并在失败时回滚到旧版本。更新后会显示 1.1.14。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

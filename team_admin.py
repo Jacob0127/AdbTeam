@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 from admin_auth import require_admin_login
 from team_link import (
     Link, NewHost, RequestError, TaskError, login, remote_service,
-    service_status,
+    service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
@@ -36,6 +36,18 @@ ROOT = Path.home() / ".adb-team"
 ADMIN_CONFIG = ROOT / "admin.json"
 CLIENT_CONFIG = ROOT / "client.json"
 ADMIN_SETTINGS = ROOT / "admin-settings.json"
+
+
+def server_package_path():
+    candidates = [
+        Path(sys.executable).resolve().parent / "adb-team-server.zip",
+        Path(__file__).resolve().parent / "dist" / "adb-team-server.zip",
+        Path.cwd() / "dist" / "adb-team-server.zip",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 class HostKeyConfirmation(Exception):
@@ -113,18 +125,26 @@ def service_snapshot(profile):
     return result
 
 
-def service_command(profile, action):
+def service_command(profile, action, package_path=None):
     """Apply one lifecycle action and return the refreshed snapshot."""
     cfg = service_config(profile)
     try:
-        result = remote_service(cfg, action)
+        if action == "update":
+            result = update_server_package(cfg, package_path)
+        else:
+            result = remote_service(cfg, action)
     except NewHost as exc:
         raise HostKeyConfirmation(str(exc))
     if action in ("start", "restart") and not result["running"]:
         raise RequestError((result.get("error") or result.get("output")
                             or "启动命令未成功").splitlines()[-1])
     snapshot = service_snapshot(profile)
-    snapshot["operation"] = result.get("output") or "操作完成"
+    if action == "update":
+        snapshot["operation"] = (
+            "服务端已更新至 %s；备份目录：%s" %
+            (Path(package_path).name, result.get("backup", "")))
+    else:
+        snapshot["operation"] = result.get("output") or "操作完成"
     return snapshot
 
 
@@ -370,6 +390,8 @@ class MainWindow(QMainWindow):
         header.addLayout(heading)
         header.addStretch()
         self.service_refresh = button("刷新状态", self.refresh_services, "secondary")
+        self.service_package_update = button(
+            "更新服务端", self.update_all_server_packages, "secondary")
         self.service_stop = button("全部关闭", lambda: self.service_all(False),
                                    "dangerSmall")
         self.service_toggle = button("全部开启", lambda: self.service_all(True),
@@ -377,8 +399,8 @@ class MainWindow(QMainWindow):
         self.update_button = button("检查更新",
                                     lambda: self.check_updates(auto=False),
                                     "secondary")
-        for control in (self.service_refresh, self.service_stop, self.service_toggle,
-                        self.update_button):
+        for control in (self.service_refresh, self.service_package_update,
+                        self.service_stop, self.service_toggle, self.update_button):
             header.addWidget(control)
         body.addLayout(header)
 
@@ -495,6 +517,7 @@ class MainWindow(QMainWindow):
         self.service_toggle.setEnabled(bool(count))
         self.service_stop.setEnabled(bool(count))
         self.service_refresh.setEnabled(bool(count))
+        self.service_package_update.setEnabled(bool(count))
 
     @staticmethod
     def profile_text(profile):
@@ -822,6 +845,30 @@ class MainWindow(QMainWindow):
         self.run_service_action("start" if start else "stop", range(count),
                                 confirmed=True)
 
+    def update_all_server_packages(self):
+        if self.service_running or not self.cfg.get("servers"):
+            return
+        package = server_package_path()
+        if package is None:
+            QMessageBox.warning(
+                self, "更新服务端",
+                "未找到 adb-team-server.zip。请把它放在管理端 EXE 同目录后重试。")
+            return
+        try:
+            info = validate_server_package(package)
+        except ValueError as exc:
+            QMessageBox.warning(self, "更新服务端", str(exc))
+            return
+        count = len(self.cfg["servers"])
+        if not self.confirm(
+                "更新全部服务器",
+                "将把 %s（%s KB）上传并更新到 %s 台服务器。\n\n"
+                "正在运行的服务会短暂重启，现有转发会中断；失败时自动恢复旧文件。确认继续？" %
+                (package.name, max(1, (info["size"] + 1023) // 1024), count)):
+            return
+        self.run_service_action("update", range(count), confirmed=True,
+                                package_path=package)
+
     def accept_host_key(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
@@ -838,7 +885,7 @@ class MainWindow(QMainWindow):
         self.save()
         self.run_service_action(None, [index])
 
-    def run_service_action(self, action, indexes, confirmed=False):
+    def run_service_action(self, action, indexes, confirmed=False, package_path=None):
         if self.service_running:
             return
         indexes = list(indexes)
@@ -852,8 +899,11 @@ class MainWindow(QMainWindow):
         self.service_completed = 0
         self.service_total = len(jobs_to_run)
         self.render_service_metrics()
-        self.note("正在检查 %s 台服务器…" % self.service_total)
-        for control in (self.service_refresh, self.service_toggle, self.service_stop):
+        self.note("正在更新 %s 台服务器…" % self.service_total
+                  if action == "update" else
+                  "正在检查 %s 台服务器…" % self.service_total)
+        for control in (self.service_refresh, self.service_package_update,
+                        self.service_toggle, self.service_stop):
             control.setEnabled(False)
 
         def run():
@@ -861,7 +911,10 @@ class MainWindow(QMainWindow):
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 jobs = {}
                 for index, profile in jobs_to_run:
-                    if action:
+                    if action == "update":
+                        future = executor.submit(
+                            service_command, profile, action, package_path)
+                    elif action:
                         future = executor.submit(service_command, profile, action)
                     else:
                         future = executor.submit(service_snapshot, profile)
@@ -914,7 +967,8 @@ class MainWindow(QMainWindow):
 
     def service_finished(self, unused):
         self.service_running = False
-        for control in (self.service_refresh, self.service_toggle, self.service_stop):
+        for control in (self.service_refresh, self.service_package_update,
+                        self.service_toggle, self.service_stop):
             control.setEnabled(bool(self.cfg.get("servers")))
         errors = sum(self.service_states.get(i, {}).get("state") == "异常"
                      for i in self.job_indexes)

@@ -732,6 +732,110 @@ class Validation(unittest.TestCase):
                  "--scale-down-after", "300"]),
             ["--port", "8123", "--scale-down-after", "300"])
 
+    def test_server_package_validation_and_update_script(self):
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        import team_link
+
+        compile(team_link.REMOTE_UPDATE_PACKAGE, "<remote-update>", "exec")
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "adb-team-server.zip"
+            with zipfile.ZipFile(package, "w") as archive:
+                for name in team_link.SERVER_PACKAGE_FILES:
+                    archive.writestr(name, "test")
+            info = team_link.validate_server_package(package)
+            self.assertGreater(info["size"], 0)
+            self.assertEqual(len(info["sha256"]), 64)
+            broken = Path(folder) / "broken.zip"
+            with zipfile.ZipFile(broken, "w") as archive:
+                archive.writestr("team_server.py", "test")
+            with self.assertRaises(ValueError):
+                team_link.validate_server_package(broken)
+
+    def test_remote_update_script_rolls_back_broken_package(self):
+        import sys
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        import team_link
+
+        service = '''import pathlib, sys\nstate = pathlib.Path("running.flag")\naction = sys.argv[1]\nif action == "status":\n    print("running" if state.exists() else "stopped")\n    raise SystemExit(0 if state.exists() else 1)\nif action == "start":\n    if "broken" in pathlib.Path("team_server.py").read_text():\n        print("broken server", file=sys.stderr)\n        raise SystemExit(2)\n    state.write_text("1")\n    print("started")\n    raise SystemExit(0)\nif action == "stop":\n    state.unlink(missing_ok=True)\n    print("stopped")\n    raise SystemExit(0)\n'''
+        for payload, expected_code, expected_text in (
+                ("new-good", 0, "new-good"),
+                ("broken-new", 1, "old-good")):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "team_service.py").write_text(service, encoding="utf8")
+                for name in ("ai_adb.py", "README.md"):
+                    (root / name).write_text("old-good", encoding="utf8")
+                (root / "team_server.py").write_text("old-good", encoding="utf8")
+                (root / "running.flag").write_text("1", encoding="ascii")
+                probe = subprocess.run(
+                    [sys.executable, "team_service.py", "status"], cwd=root,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, timeout=10)
+                self.assertEqual(probe.returncode, 0, probe.stderr or probe.stdout)
+                package = root.parent / (root.name + ".zip")
+                try:
+                    with zipfile.ZipFile(package, "w") as archive:
+                        archive.writestr("team_server.py", payload)
+                        archive.writestr("team_service.py", service)
+                        for name in ("ai_adb.py", "README.md"):
+                            archive.writestr(name, payload)
+                    env = dict(os.environ)
+                    env["ADB_UPDATE_ZIP"] = str(package)
+                    result = subprocess.run(
+                        [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE],
+                        cwd=root, env=env, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, timeout=20)
+                    self.assertEqual(result.returncode, expected_code,
+                                     result.stderr or result.stdout)
+                    self.assertEqual((root / "team_server.py").read_text(),
+                                     expected_text)
+                    self.assertTrue((root / "running.flag").exists())
+                    self.assertTrue(list(root.glob(".adb-team-backup-*")))
+                finally:
+                    package.unlink(missing_ok=True)
+
+    def test_admin_updates_all_server_packages(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from pathlib import Path
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        original_path = team_admin.server_package_path
+        original_validate = team_admin.validate_server_package
+        window = None
+        try:
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "one", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000},
+                {"name": "two", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000},
+            ]
+            package = Path("D:/ideaCode/adbtool/dist/adb-team-server.zip")
+            team_admin.server_package_path = lambda: package
+            team_admin.validate_server_package = lambda path: {"size": 2048}
+            window.confirm = lambda title, text: True
+            calls = []
+            window.run_service_action = (
+                lambda action, indexes, confirmed=False, package_path=None:
+                calls.append((action, list(indexes), confirmed, package_path)))
+            window.update_all_server_packages()
+            self.assertEqual(calls, [
+                ("update", [0, 1], True, package)])
+        finally:
+            team_admin.server_package_path = original_path
+            team_admin.validate_server_package = original_validate
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_service_ui_bulk_completion(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
