@@ -184,7 +184,11 @@ class Validation(unittest.TestCase):
                 return self.body.read(size)
 
         def opener(request, timeout=0):
-            body = manifest_text if request.full_url == team_update.MANIFEST_URL else payload
+            if request.full_url == team_update.LATEST_RELEASE_URL:
+                body = ("<meta data-tag=\"%s/releases/tag/v9.8.7\">" %
+                        team_update.REPOSITORY).encode()
+            else:
+                body = manifest_text if request.full_url.endswith("update.json") else payload
             return Response(body)
 
         release = team_update.check_for_update("team", "1.0.0", opener)

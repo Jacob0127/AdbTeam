@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 
 REPOSITORY = "Jacob0127/AdbTeam"
 MANIFEST_URL = "https://github.com/%s/releases/latest/download/update.json" % REPOSITORY
+LATEST_RELEASE_URL = "https://github.com/%s/releases/latest" % REPOSITORY
 ASSET_NAMES = {
     "team": "AdbForwardTeam.exe",
     "admin": "AdbForwardAdmin.exe",
@@ -107,10 +108,39 @@ def fetch_manifest(opener=urllib.request.urlopen, url=MANIFEST_URL):
     return normalize_manifest(data)
 
 
+def latest_tag(url=LATEST_RELEASE_URL, opener=urllib.request.urlopen):
+    """Resolve the latest tag without relying on GitHub's stale latest/download alias."""
+    request = urllib.request.Request(
+        url, headers={"Accept": "text/html", "User-Agent": "AdbTeam-Updater"})
+    try:
+        with opener(request, timeout=20) as response:
+            html = response.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    except Exception as exc:
+        raise UpdateError("无法解析最新发布版本：%s" % exc)
+    # GitHub redirects /releases/latest to the tag page. The tag can appear
+    # in either the visible path or the page's embedded JSON.
+    match = re.search(
+        r"(?:/|\")%s/releases/tag/(?P<tag>[A-Za-z0-9._-]+)" %
+        re.escape(REPOSITORY), html)
+    if not match:
+        match = re.search(r"[\"']tagName[\"']\s*:\s*[\"'](?P<tag>[A-Za-z0-9._-]+)", html)
+    if not match:
+        raise UpdateError("无法识别的 GitHub 最新发布页")
+    return match.group("tag")
+
+
 def check_for_update(app, current_version, opener=urllib.request.urlopen):
     if app not in ASSET_NAMES:
         raise ValueError("unknown application")
-    release = fetch_manifest(opener=opener)
+    release = None
+    try:
+        tag = latest_tag(opener=opener)
+        url = "https://github.com/%s/releases/download/%s/update.json" % (
+            REPOSITORY, urllib.parse.quote(tag, safe=""))
+        release = fetch_manifest(opener=opener, url=url)
+    except UpdateError:
+        # Keep working if GitHub changes the release page markup.
+        release = fetch_manifest(opener=opener)
     return release if is_newer(release["version"], current_version) else None
 
 
