@@ -752,6 +752,13 @@ class Validation(unittest.TestCase):
                 archive.writestr("team_server.py", "test")
             with self.assertRaises(ValueError):
                 team_link.validate_server_package(broken)
+            extra = Path(folder) / "extra.zip"
+            with zipfile.ZipFile(extra, "w") as archive:
+                for name in team_link.SERVER_PACKAGE_FILES:
+                    archive.writestr(name, "test")
+                archive.writestr("AdbForwardAdmin.exe", "should not upload")
+            with self.assertRaises(ValueError):
+                team_link.validate_server_package(extra)
 
     def test_remote_update_script_rolls_back_broken_package(self):
         import sys
@@ -819,7 +826,9 @@ class Validation(unittest.TestCase):
             package = Path("D:/ideaCode/adbtool/dist/adb-team-server.zip")
             team_admin.server_package_path = lambda: package
             team_admin.validate_server_package = lambda path: {"size": 2048}
-            window.confirm = lambda title, text: True
+            confirmations = []
+            window.confirm = lambda title, text: confirmations.append(
+                (title, text)) or True
             calls = []
             window.run_service_action = (
                 lambda action, indexes, confirmed=False, package_path=None:
@@ -827,6 +836,8 @@ class Validation(unittest.TestCase):
             window.update_all_server_packages()
             self.assertEqual(calls, [
                 ("update", [0, 1], True, package)])
+            self.assertIn("管理端仍在本机运行", confirmations[0][1])
+            self.assertIn("不会上传管理端程序", confirmations[0][1])
         finally:
             team_admin.server_package_path = original_path
             team_admin.validate_server_package = original_validate

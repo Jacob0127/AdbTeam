@@ -242,6 +242,12 @@ def validate_server_package(path):
             missing = [name for name in SERVER_PACKAGE_FILES if name not in names]
             if missing:
                 raise ValueError("服务端压缩包缺少：%s" % ", ".join(missing))
+            unexpected = sorted(names - set(SERVER_PACKAGE_FILES))
+            if unexpected:
+                raise ValueError(
+                    "服务端压缩包只能包含 team_server.py、team_service.py、"
+                    "ai_adb.py 和 README.md；发现其他文件：%s" %
+                    ", ".join(unexpected))
             total = 0
             for entry in archive.infolist():
                 normalized = entry.filename.replace("\\", "/")

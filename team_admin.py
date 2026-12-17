@@ -862,7 +862,8 @@ class MainWindow(QMainWindow):
         count = len(self.cfg["servers"])
         if not self.confirm(
                 "更新全部服务器",
-                "将把 %s（%s KB）上传并更新到 %s 台服务器。\n\n"
+                "管理端仍在本机运行，不会上传管理端程序。\n\n"
+                "程序将仅通过 SSH 把 %s（%s KB）中的四个服务端文件更新到 %s 台服务器。\n\n"
                 "正在运行的服务会短暂重启，现有转发会中断；失败时自动恢复旧文件。确认继续？" %
                 (package.name, max(1, (info["size"] + 1023) // 1024), count)):
             return

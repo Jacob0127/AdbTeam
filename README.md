@@ -226,7 +226,7 @@ DPAPI 加密后保存在当前 Windows 用户目录，不能直接在其他电�
 
 批量开启会复用 `server.json` 中上次的启动参数；如果服务原先由命令行直接启动，关闭时会从进程命令行保存参数供下一次开启使用。管理端只需要服务器的 SSH 凭据，不再需要团队口令。
 
-把 `adb-team-server.zip` 放在 `AdbForwardAdmin.exe` 同目录后，可点击“更新服务端”一次更新所有已配置服务器。管理端会校验压缩包、通过 SSH 上传、备份旧文件并替换；原本运行中的服务会自动重启，原本停止的服务保持停止。新服务启动失败时会自动恢复旧文件并重新启动旧服务。
+把 `adb-team-server.zip` 放在本机的 `AdbForwardAdmin.exe` 同目录后，可点击“更新服务端”一次更新所有已配置服务器。管理端始终留在本机运行，不会上传到服务器；程序只接受恰好包含 `team_server.py`、`team_service.py`、`ai_adb.py`、`README.md` 四个文件的服务端压缩包，并通过 SSH 上传、备份旧文件并替换。原本运行中的服务会自动重启，原本停止的服务保持停止。新服务启动失败时会自动恢复旧文件并重新启动旧服务。
 
 ### 选择端口
 
@@ -539,8 +539,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.14
-git push origin v1.1.14
+git tag v1.1.15
+git push origin v1.1.15
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -560,7 +560,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.14 --version 1.1.14 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.15 --version 1.1.15 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。
