@@ -907,6 +907,8 @@ class MainWindow(QMainWindow):
                 inputs["name"].setText(value)
                 auto_host["value"] = value
         inputs["host"].textEdited.connect(host_changed)
+        for field in inputs.values():
+            field.returnPressed.connect(lambda: dialog.done(1))
         footer = QHBoxLayout()
         footer.addStretch()
         footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
@@ -1251,7 +1253,10 @@ class MainWindow(QMainWindow):
         if self.login_succeeded:
             self.note("已退出登录，未保存的 SSH 密码已清空")
         else:
-            self.note("登录失败，未保存的 SSH 密码已清空", True)
+            message = self.notice.text()
+            if not message or message.startswith("正在通过 SSH"):
+                message = "登录失败"
+            self.note("%s；未保存的 SSH 密码已清空" % message, True)
         self.login_succeeded = False
         self.login_request = LoginRequest()
 

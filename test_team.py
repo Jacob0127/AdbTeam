@@ -141,6 +141,80 @@ class Echo:
 
 
 class Validation(unittest.TestCase):
+    def test_profile_dialog_enter_saves(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_exec = QDialog.exec
+        original_validate = team_client.validate_profile
+        window = None
+        try:
+            profile = {
+                "name": "", "host": "127.0.0.1", "ssh_user": "tester",
+                "ssh_port": 22, "api_port": 8000, "password": "secret",
+                "adb": "adb", "service_dir": "", "save_credentials": False,
+            }
+            window = team_client.MainWindow(offline=True)
+            team_client.validate_profile = lambda data: dict(data)
+
+            def press_enter_then_reject(dialog):
+                host = next(
+                    field for field in dialog.findChildren(QLineEdit)
+                    if field.text() == profile["host"]
+                )
+                host.returnPressed.emit()
+                if dialog.result() != 1:
+                    dialog.reject()
+                return dialog.result()
+
+            QDialog.exec = press_enter_then_reject
+            data = window.profile_dialog(profile, "新增服务器连接")
+
+            self.assertIsNotNone(data)
+            self.assertEqual(data["host"], profile["host"])
+        finally:
+            QDialog.exec = original_exec
+            team_client.validate_profile = original_validate
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_login_failure_keeps_specific_error(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [{
+                "name": "test", "host": "127.0.0.1", "ssh_user": "tester",
+                "ssh_port": 22, "api_port": 8000, "password": "secret",
+                "adb": "adb", "save_credentials": False,
+            }]
+            window.cfg["active"] = 0
+            window.login_succeeded = False
+            window.note("SSH 登录失败，请检查账号、密码或私钥", True)
+
+            window.finished()
+
+            self.assertIn("SSH 登录失败", window.notice.text())
+            self.assertIn("未保存的 SSH 密码已清空", window.notice.text())
+        finally:
+            team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+
     def test_remote_directory_expands_home(self):
         self.assertEqual(remote_directory(None), '"$HOME"/adb-team')
         self.assertEqual(remote_directory("~/adb-team"), '"$HOME"/adb-team')
