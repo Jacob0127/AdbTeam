@@ -373,8 +373,8 @@ class MainWindow(QMainWindow):
         self.service_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table_header = self.service_table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for index, width in ((0, 130), (1, 160), (2, 80), (3, 60), (4, 55),
-                             (5, 50), (6, 60), (8, 140)):
+        for index, width in ((0, 115), (1, 145), (2, 70), (3, 55), (4, 48),
+                             (5, 45), (6, 50), (8, 178)):
             table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
@@ -769,6 +769,7 @@ class MainWindow(QMainWindow):
         done = len(self.job_results)
         self.note("操作完成：%s/%s 台，异常 %s 台" %
                   (done, self.service_total, errors))
+        self.render_service_table()
         self.render_service_metrics()
 
     def render_service_metrics(self):
@@ -815,7 +816,7 @@ class MainWindow(QMainWindow):
             if status == "待确认":
                 control = button("确认指纹", lambda _, n=i: self.accept_host_key(n),
                                  "secondary")
-                control.setFixedSize(88, 25)
+                control.setFixedSize(104, 28)
                 row.addWidget(control)
             else:
                 start = button("开启", lambda _, n=i: self.service_action(n, True),
@@ -825,7 +826,7 @@ class MainWindow(QMainWindow):
                 start.setEnabled(not self.service_running)
                 stop.setEnabled(not self.service_running and status == "运行中")
                 for control in (start, stop):
-                    control.setFixedSize(58, 25)
+                    control.setFixedSize(76, 28)
                     row.addWidget(control)
             self.service_table.setCellWidget(i, 8, cell)
         self.service_table.verticalHeader().setDefaultSectionSize(42)

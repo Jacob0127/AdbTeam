@@ -499,6 +499,12 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_states[1]["state"], "运行中")
             self.assertFalse(window.service_running)
             self.assertEqual(window.service_metrics["running"].text(), "2")
+            cell = window.service_table.cellWidget(0, 8)
+            buttons = cell.findChildren(team_admin.QPushButton)
+            self.assertEqual([item.text() for item in buttons], ["开启", "关闭"])
+            self.assertTrue(all(item.isEnabled() for item in buttons))
+            self.assertEqual(buttons[0].width(), 76)
+            self.assertEqual(window.service_table.columnWidth(8), 178)
         finally:
             if window is not None:
                 window.close()
