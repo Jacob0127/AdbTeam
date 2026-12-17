@@ -208,19 +208,25 @@ QToolTip { background:#1d2d46; color:#ffffff; padding:5px; border:none; }
 
 
 def badge_icon():
+    path = Path(__file__).with_name("admin.ico")
+    if path.exists():
+        return QIcon(str(path))
+    # Development fallback when the packaged .ico is unavailable.
     pix = QPixmap(96, 96)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#1f3a63"))
+    p.setBrush(QColor("#142a4b"))
     p.drawRoundedRect(0, 0, 96, 96, 22, 22)
-    p.setBrush(QColor("#dce8ff"))
-    for y in (26, 45, 64):
-        p.drawRoundedRect(20, y, 30, 10, 3, 3)
-    p.setPen(QPen(QColor("#5ce0b4"), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(58, 50, 67, 59)
-    p.drawLine(67, 59, 80, 40)
+    p.setBrush(QColor("#dceaff"))
+    p.drawRoundedRect(18, 26, 60, 44, 8, 8)
+    p.setBrush(QColor("#55c9a4"))
+    p.drawEllipse(26, 36, 10, 10)
+    p.drawEllipse(26, 52, 10, 10)
+    p.setBrush(QColor("#5479ab"))
+    p.drawRoundedRect(43, 38, 27, 6, 3, 3)
+    p.drawRoundedRect(43, 54, 27, 6, 3, 3)
     p.end()
     return QIcon(pix)
 

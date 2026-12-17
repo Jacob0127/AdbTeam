@@ -257,6 +257,17 @@ class Validation(unittest.TestCase):
         self.assertIn('admin.lock', source)
         self.assertIn('lock.unlock()', source)
 
+    def test_admin_uses_dedicated_icon(self):
+        import inspect
+        from pathlib import Path
+        import team_admin
+
+        source = inspect.getsource(team_admin.badge_icon)
+        self.assertIn("admin.ico", source)
+        icon = Path(team_admin.__file__).with_name("admin.ico")
+        self.assertTrue(icon.is_file())
+        self.assertEqual(icon.read_bytes()[:6], b"\x00\x00\x01\x00\x07\x00")
+
     def test_update_launcher_clears_inherited_pyinstaller_environment(self):
         import team_update
 

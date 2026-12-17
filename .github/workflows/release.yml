@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "移除服务端空闲定时自动关闭；服务仅由管理员通过管理端或命令行主动启停。更新后会显示 1.1.10。"
+          $notes = "管理端使用独立图标，与客户端和托盘图标区分。更新后会显示 1.1.11。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
