@@ -10,13 +10,16 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QVBoxLayout,
 )
+
+from team_config import protect_secret, unprotect_secret
 
 
 ROOT = Path.home() / ".adb-team"
 AUTH_FILE = ROOT / "admin-auth.json"
+LOGIN_FILE = ROOT / "admin-login.json"
 ITERATIONS = 600_000
 MAX_FAILURES = 5
 LOCK_SECONDS = 300
@@ -27,6 +30,52 @@ USERNAME_MAX = 64
 
 class AuthError(Exception):
     pass
+
+
+def load_login(path=LOGIN_FILE):
+    """Read saved administrator login preferences for this Windows user."""
+    result = {"remember": False, "auto_login": False,
+              "username": "", "password": ""}
+    path = Path(path)
+    if not path.exists():
+        return result
+    try:
+        raw = json.loads(path.read_text(encoding="utf8"))
+        if isinstance(raw, dict):
+            result.update(raw)
+    except (OSError, ValueError, TypeError):
+        return result
+    result["remember"] = bool(result.get("remember"))
+    result["auto_login"] = bool(result.get("auto_login")) and result["remember"]
+    result["username"] = str(result.get("username") or "")[:USERNAME_MAX]
+    saved_password = result.get("password") or ""
+    result["password"] = unprotect_secret(saved_password) if result["remember"] else ""
+    return result
+
+
+def save_login(username, password, remember, auto_login, path=LOGIN_FILE):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    protected = ""
+    if remember and password:
+        protected = protect_secret(password)
+        if not protected:
+            raise OSError("无法使用 Windows 凭据保护保存密码")
+    data = {
+        "version": 1,
+        "remember": bool(remember),
+        "auto_login": bool(remember and auto_login),
+        "username": str(username or "").strip()[:USERNAME_MAX],
+        "password": protected,
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                         encoding="utf8")
+    try:
+        os.chmod(temporary, 0o600)
+    except OSError:
+        pass
+    os.replace(temporary, path)
 
 
 def _validate_username(value):
@@ -266,7 +315,7 @@ class LoginDialog(QDialog):
     def __init__(self, account_name, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ADB Team 管理员登录")
-        self.setFixedSize(480, 360)
+        self.setFixedSize(480, 440)
         self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(30, 28, 30, 24)
@@ -281,12 +330,20 @@ class LoginDialog(QDialog):
         form.addWidget(_label("管理员用户名", "field"))
         self.username = QLineEdit()
         self.username.setMaxLength(USERNAME_MAX)
+        self.username.setText(account_name or "")
         form.addWidget(self.username)
         form.addWidget(_label("管理员密码", "field"))
         self.password = QLineEdit()
         self.password.setMaxLength(PASSWORD_MAX)
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         form.addWidget(self.password)
+        self.remember = QCheckBox("记住用户名和密码（仅保存在本机）")
+        form.addWidget(self.remember)
+        self.auto_login = QCheckBox("以后启动时自动登录")
+        self.auto_login.setEnabled(False)
+        self.auto_login.setToolTip("启用自动登录前，需要先记住用户名和密码")
+        form.addWidget(self.auto_login)
+        self.remember.toggled.connect(self.toggle_auto_login)
         outer.addWidget(card)
         self.error = _label("", "error")
         self.error.setWordWrap(True)
@@ -307,6 +364,11 @@ class LoginDialog(QDialog):
         self.username.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
         self.password.returnPressed.connect(self.submit)
 
+    def toggle_auto_login(self, checked):
+        self.auto_login.setEnabled(bool(checked))
+        if not checked:
+            self.auto_login.setChecked(False)
+
     def submit(self):
         try:
             verify_admin(self.username.text(), self.password.text())
@@ -315,6 +377,14 @@ class LoginDialog(QDialog):
             self.password.clear()
             self.password.setFocus(Qt.FocusReason.OtherFocusReason)
             return
+        try:
+            save_login(
+                self.username.text(), self.password.text(),
+                self.remember.isChecked(), self.auto_login.isChecked())
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "无法记住登录信息",
+                "登录已通过，但无法安全保存密码：%s\n本次仍可继续使用。" % exc)
         self.password.clear()
         self.accept()
 
@@ -335,5 +405,28 @@ def require_admin_login():
             "管理员账号已创建",
             "管理员账号只保存在这台电脑。请妥善保管密码。")
         return True
-    dialog = LoginDialog(record["username"])
-    return dialog.exec() == QDialog.DialogCode.Accepted
+    saved = load_login()
+    if saved["auto_login"] and saved["password"]:
+        try:
+            if verify_admin(saved["username"], saved["password"]):
+                return True
+        except (AuthError, OSError):
+            # Do not repeat an invalid cached password on every launch and
+            # accidentally exhaust the five-attempt lockout.
+            try:
+                save_login(saved["username"], saved["password"],
+                           saved["remember"], False)
+            except OSError:
+                pass
+    dialog = LoginDialog(saved["username"] or record["username"])
+    dialog.username.setText(saved["username"] or record["username"])
+    dialog.password.setText(saved["password"])
+    dialog.remember.setChecked(saved["remember"])
+    dialog.auto_login.setChecked(saved["auto_login"])
+    if dialog.password.text():
+        dialog.password.setFocus(Qt.FocusReason.OtherFocusReason)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return False
+    # Refresh the preference after the modal dialog returns so cleanup cannot
+    # clear the freshly saved values.
+    return True

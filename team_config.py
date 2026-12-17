@@ -25,27 +25,41 @@ def current_username():
 
 class DataBlob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32),
-                ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+                ("pbData", ctypes.c_void_p)]
 
 
 def _blob(data):
     buffer = ctypes.create_string_buffer(data)
-    return DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte))), buffer
+    return DataBlob(len(data), ctypes.cast(buffer, ctypes.c_void_p)), buffer
+
+
+def _dpapi(protect, data):
+    if platform.system() != "Windows":
+        return None
+    source_blob, keep = _blob(data)
+    target = DataBlob()
+    fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    fn.argtypes = [
+        ctypes.POINTER(DataBlob), ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.POINTER(DataBlob),
+    ]
+    fn.restype = ctypes.c_bool
+    if not fn(ctypes.byref(source_blob), None, None, None, None, 0,
+              ctypes.byref(target)):
+        return None
+    try:
+        return ctypes.string_at(target.pbData, target.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(target.pbData))
 
 
 def protect_secret(value):
     if not value or platform.system() != "Windows":
         return ""
-    source_blob, keep = _blob(value.encode("utf-8"))
-    target = DataBlob()
-    ok = ctypes.windll.crypt32.CryptProtectData(
-        ctypes.byref(source_blob), None, None, None, None, 0, ctypes.byref(target))
-    if not ok:
+    raw = _dpapi(True, value.encode("utf-8"))
+    if raw is None:
         return ""
-    try:
-        raw = ctypes.string_at(target.pbData, target.cbData)
-    finally:
-        ctypes.windll.kernel32.LocalFree(target.pbData)
     return "dpapi:" + base64.b64encode(raw).decode("ascii")
 
 
@@ -58,16 +72,9 @@ def unprotect_secret(value):
         return ""
     try:
         raw = base64.b64decode(value[6:])
-        source_blob, keep = _blob(raw)
-        target = DataBlob()
-        ok = ctypes.windll.crypt32.CryptUnprotectData(
-            ctypes.byref(source_blob), None, None, None, None, 0, ctypes.byref(target))
-        if not ok:
+        data = _dpapi(False, raw)
+        if data is None:
             return ""
-        try:
-            data = ctypes.string_at(target.pbData, target.cbData)
-        finally:
-            ctypes.windll.kernel32.LocalFree(target.pbData)
         return data.decode("utf-8")
     except Exception:
         return ""
@@ -92,6 +99,23 @@ def default_options():
         "save_password": False,
         "close_action": "ask",
     }
+
+
+def admin_options(raw=None):
+    """Persistent display and close behavior for the administrator console."""
+    values = dict(raw or {}) if isinstance(raw, dict) else {}
+    return {
+        "close_action": values.get("close_action") if values.get("close_action") in
+                        ("ask", "background", "exit") else "ask",
+    }
+
+
+def admin_settings(raw=None):
+    return {"options": admin_options((raw or {}).get("options") if isinstance(raw, dict) else None)}
+
+
+def normalize_admin_settings(raw):
+    return admin_settings(raw)
 
 
 VALID_HOST_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:[]")

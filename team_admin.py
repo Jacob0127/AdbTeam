@@ -14,8 +14,9 @@ from PyQt6.QtCore import Qt, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSystemTrayIcon,
 )
 
 from admin_auth import require_admin_login
@@ -26,13 +27,15 @@ from team_link import (
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
-    normalize_config, protect_secret, save_config, unprotect_secret, validate_profile,
+    admin_settings, normalize_admin_settings, normalize_config, protect_secret,
+    save_config, unprotect_secret, validate_profile,
 )
 from version import APP_VERSION
 
 ROOT = Path.home() / ".adb-team"
 ADMIN_CONFIG = ROOT / "admin.json"
 CLIENT_CONFIG = ROOT / "client.json"
+ADMIN_SETTINGS = ROOT / "admin-settings.json"
 
 
 class HostKeyConfirmation(Exception):
@@ -46,6 +49,23 @@ class HostKeyConfirmation(Exception):
 class Signals(QObject):
     service_row = pyqtSignal(int, dict)
     service_done = pyqtSignal(int)
+
+
+def load_admin_settings(path=ADMIN_SETTINGS):
+    try:
+        import json
+        raw = json.loads(Path(path).read_text(encoding="utf8"))
+    except (OSError, ValueError, TypeError):
+        raw = {}
+    return normalize_admin_settings(raw)
+
+
+def save_admin_settings(settings, path=ADMIN_SETTINGS):
+    import json
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(normalize_admin_settings(settings),
+                               ensure_ascii=False, indent=2), encoding="utf8")
 
 
 def service_config(profile):
@@ -230,6 +250,12 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.offline = offline
         self.cfg = normalize_config({}) if offline else load_config(ADMIN_CONFIG)
+        self.settings = (admin_settings({}) if offline else
+                         load_admin_settings(ADMIN_SETTINGS))
+        self.closing = False
+        self.shutting_down = False
+        self.tray = None
+        self.notified_to_tray = False
         self.bridge = Signals()
         self.bridge.service_row.connect(self.service_row_updated)
         self.bridge.service_done.connect(self.service_finished)
@@ -253,6 +279,7 @@ class MainWindow(QMainWindow):
         self.render_service_metrics()
         self.render_service_table()
         if not offline:
+            self.setup_tray()
             QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
 
     def build(self):
@@ -642,6 +669,111 @@ class MainWindow(QMainWindow):
         ROOT.mkdir(parents=True, exist_ok=True)
         save_config(self.cfg, ADMIN_CONFIG)
 
+    def persist_settings(self):
+        if self.offline:
+            return
+        save_admin_settings(self.settings, ADMIN_SETTINGS)
+
+    def setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip("ADB Team 管理控制台")
+        menu = QMenu()
+        menu.addAction("打开主窗口", self.show_window)
+        menu.addAction("检查更新", lambda: self.check_updates(auto=False))
+        menu.addSeparator()
+        menu.addAction("退出 ADB Team", self.quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.tray_activated)
+        self.tray.show()
+
+    def tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger,
+                      QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def close_to_background(self):
+        self.hide()
+        if self.tray and not self.notified_to_tray:
+            self.tray.showMessage(
+                "ADB Team 管理端已留在后台",
+                "右键托盘图标可重新打开窗口或退出。",
+                QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.notified_to_tray = True
+
+    def quit_app(self):
+        self.closing = True
+        self.shutting_down = True
+        self.persist_settings()
+        if self.tray:
+            self.tray.hide()
+        QApplication.instance().quit()
+
+    def ask_close_action(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("关闭 ADB Team 管理端")
+        dialog.resize(470, 310)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+        outer.addWidget(label("关闭 ADB Team 管理端", "dialogTitle"))
+        description = label(
+            "请选择关闭窗口后的处理方式。后台运行会保留当前检查和服务操作。",
+            "dialogText")
+        description.setWordWrap(True)
+        outer.addWidget(description)
+        choices = QFrame()
+        choices.setObjectName("dialogCard")
+        choice_layout = QVBoxLayout(choices)
+        choice_layout.setContentsMargins(14, 12, 14, 12)
+        choice_layout.setSpacing(8)
+        choice_layout.addWidget(button(
+            "最小化到系统托盘", lambda: dialog.done(1), "secondary"))
+        choice_layout.addWidget(button(
+            "退出管理端", lambda: dialog.done(2), "dangerSmall"))
+        outer.addWidget(choices)
+        remember = QCheckBox("记住本次选择，以后不再询问")
+        outer.addWidget(remember)
+        outer.addStretch()
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
+        outer.addLayout(footer)
+        result = dialog.exec()
+        if result not in (1, 2):
+            return "cancel"
+        action = "background" if result == 1 else "exit"
+        if remember.isChecked():
+            self.settings["options"]["close_action"] = action
+            self.persist_settings()
+        return action
+
+    def closeEvent(self, event):
+        if getattr(self, "closing", False):
+            event.accept()
+            return
+        if getattr(self, "shutting_down", False):
+            event.ignore()
+            return
+        action = self.settings["options"].get("close_action", "ask")
+        if action == "ask":
+            action = self.ask_close_action()
+        if action == "background":
+            event.ignore()
+            self.close_to_background()
+        elif action == "exit":
+            event.ignore()
+            self.quit_app()
+        else:
+            event.ignore()
+
     def confirm(self, title, text):
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
@@ -933,7 +1065,9 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "更新失败", str(exc))
             return
-        self.hide()
+        self.closing = True
+        if self.tray:
+            self.tray.hide()
         QApplication.instance().quit()
 
 
@@ -949,6 +1083,7 @@ def test_service_snapshot(profile, status_error=False):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
     if "--self-test" in sys.argv:
         win = MainWindow(offline=True)
         try:
@@ -962,12 +1097,16 @@ def main():
                      hasattr(win, "import_client_profiles"))
             return 0 if ready else 1
         finally:
-            win.close()
+            win.closing = True
+            win.hide()
+            win.deleteLater()
+            app.processEvents()
     if not require_admin_login():
         return 1
     ROOT.mkdir(parents=True, exist_ok=True)
     win = MainWindow()
-    win.show()
+    if "--background" not in sys.argv:
+        win.show()
     return app.exec()
 
 

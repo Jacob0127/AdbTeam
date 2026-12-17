@@ -211,6 +211,24 @@ class Validation(unittest.TestCase):
                     }
                 },
             })
+
+    def test_admin_login_preferences_use_protected_password(self):
+        import tempfile
+        from pathlib import Path
+        import admin_auth
+        import team_config
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "admin-login.json"
+            if not team_config.protect_secret("abcdefghijkl"):
+                self.skipTest("Windows DPAPI is unavailable in this environment")
+            admin_auth.save_login("admin", "abcdefghijkl", True, True, path)
+            self.assertNotIn("abcdefghijkl", path.read_text(encoding="utf8"))
+            self.assertEqual(admin_auth.load_login(path)["password"],
+                             "abcdefghijkl")
+            self.assertTrue(admin_auth.load_login(path)["auto_login"])
+
+        import team_update
         with self.assertRaises(team_update.UpdateError):
             team_update.normalize_manifest({
                 "version": "2.0.0", "assets": {
@@ -221,6 +239,14 @@ class Validation(unittest.TestCase):
                     }
                 },
             })
+
+    def test_admin_settings_normalize_close_action(self):
+        from team_config import admin_settings
+
+        self.assertEqual(admin_settings({"options": {"close_action": "background"}}),
+                         {"options": {"close_action": "background"}})
+        self.assertEqual(admin_settings({"options": {"close_action": "unsafe"}}),
+                         {"options": {"close_action": "ask"}})
 
     def test_update_launcher_clears_inherited_pyinstaller_environment(self):
         import team_update
@@ -674,7 +700,8 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_table.columnWidth(8), 178)
         finally:
             if window is not None:
-                window.close()
+                window.closing = True
+                window.hide()
                 window.deleteLater()
                 app.processEvents()
             team_admin.service_snapshot = original_snapshot

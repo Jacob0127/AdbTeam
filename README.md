@@ -207,6 +207,10 @@ dist\AdbForwardTeam.exe
 
 `AdbForwardAdmin.exe` 是独立程序，只分发给管理员，普通客户端不包含这些能力。它维护自己的服务器清单 `~/.adb-team/admin.json`，与普通成员客户端的 `client.json` 完全隔离。首次使用时可点“从客户端配置导入服务器”，把本机已有服务器一键导入管理端。
 
+管理员登录时可勾选“记住用户名和密码”和“以后启动时自动登录”。密码由 Windows
+DPAPI 加密后保存在当前 Windows 用户目录，不能直接在其他电脑上读取。关闭管理端窗口时，
+可选择最小化到系统托盘或退出，并可勾选“记住本次选择”；之后可从托盘菜单重新打开或退出。
+
 管理端最多同时使用 8 条 SSH 连接完成检查和启停。每台服务器显示：
 
 - 服务是否运行，以及 `team_server.py` 的 PID；
@@ -548,8 +552,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.7
-git push origin v1.1.7
+git tag v1.1.8
+git push origin v1.1.8
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -569,7 +573,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.7 --version 1.1.7 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.8 --version 1.1.8 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。
