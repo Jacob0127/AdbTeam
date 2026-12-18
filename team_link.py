@@ -418,6 +418,7 @@ def devices(adb="adb"):
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=env)
         sock = socket.create_connection(("127.0.0.1", 5037), 3)
     with sock:
+        sock.settimeout(5)
         sock.sendall(b"000chost:devices")
         if exact(sock, 4) != b"OKAY":
             raise RequestError("本机 5037 未返回有效 ADB 响应")

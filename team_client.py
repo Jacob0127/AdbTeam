@@ -1,15 +1,18 @@
 """ADB Team 多人转发客户端。"""
+import faulthandler
 import json
+import logging
 import os
 import queue
 import sys
 import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import paramiko
-from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
@@ -28,6 +31,49 @@ from version import APP_VERSION
 
 ROOT = Path.home() / ".adb-team"
 CONFIG = ROOT / "client.json"
+LOG_DIR = ROOT / "logs"
+LOG_FILE = LOG_DIR / "client.log"
+CRASH_FILE = LOG_DIR / "client-crash.log"
+LOG = logging.getLogger("adb-team.client")
+CRASH_STREAM = None
+
+
+def setup_logging():
+    global CRASH_STREAM
+    if getattr(setup_logging, "configured", False):
+        return
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            LOG_FILE, maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf8")
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s [%(threadName)s] %(message)s"))
+    LOG.setLevel(logging.INFO)
+    LOG.propagate = False
+    LOG.addHandler(handler)
+    try:
+        CRASH_STREAM = CRASH_FILE.open("a", encoding="utf8")
+        faulthandler.enable(CRASH_STREAM, all_threads=True)
+    except OSError:
+        CRASH_STREAM = None
+
+    def exception_hook(exc_type, exc_value, traceback):
+        LOG.critical("未捕获异常", exc_info=(exc_type, exc_value, traceback))
+        sys.__excepthook__(exc_type, exc_value, traceback)
+
+    def thread_exception_hook(args):
+        LOG.critical(
+            "线程 %s 未捕获异常", getattr(args.thread, "name", "unknown"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = exception_hook
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = thread_exception_hook
+    setup_logging.configured = True
+    LOG.info("客户端日志已启动 version=%s pid=%s frozen=%s", APP_VERSION,
+             os.getpid(), bool(getattr(sys, "frozen", False)))
 
 
 class Signals(QObject):
@@ -61,6 +107,7 @@ class Worker(threading.Thread):
         self.previous = None
 
     def error(self, text):
+        LOG.warning("后台提示：%s", text)
         self.signals.note.emit(text, True)
 
     def cycle(self, link):
@@ -105,6 +152,8 @@ class Worker(threading.Thread):
 
     def run(self):
         failures = 0
+        LOG.info("SSH 工作线程启动 host=%s user=%s", self.cfg.get("host"),
+                 self.cfg.get("ssh_user"))
         try:
             while not self.stop.is_set():
                 ssh = link = None
@@ -120,12 +169,16 @@ class Worker(threading.Thread):
                     self.signals.host.emit(str(exc))
                     break
                 except paramiko.AuthenticationException:
+                    LOG.warning("SSH 认证失败 host=%s user=%s",
+                                self.cfg.get("host"), self.cfg.get("ssh_user"))
                     self.error("SSH 登录失败，请检查账号、密码或私钥")
                     break
                 except RequestError as exc:
+                    LOG.warning("SSH 连接请求失败：%s", exc)
                     self.error(str(exc))
                     break
                 except Exception as exc:
+                    LOG.exception("SSH 工作线程异常")
                     if link and link.lease:
                         self.previous = link.lease
                         failures = 0
@@ -146,6 +199,7 @@ class Worker(threading.Thread):
                     if ssh:
                         ssh.close()
         finally:
+            LOG.info("SSH 工作线程结束 host=%s", self.cfg.get("host"))
             self.signals.done.emit()
 
 
@@ -550,10 +604,13 @@ class MainWindow(QMainWindow):
         self.set_port(0)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_devices)
+        self.health_timer = QTimer(self)
+        self.health_timer.timeout.connect(self.log_health)
         self.refresh_profiles()
         self.load_profile(self.current_profile())
         if not offline:
             self.timer.start(int(self.options["device_interval"]) * 1000)
+            self.health_timer.start(60 * 1000)
             self.setup_tray()
             self.check_devices()
             QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
@@ -1082,6 +1139,7 @@ class MainWindow(QMainWindow):
             self.tray_server_menu.aboutToShow.connect(self.rebuild_tray_server_menu)
             menu.addAction("设置", self.settings)
             menu.addAction("检查更新", lambda: self.check_updates(auto=False))
+            menu.addAction("打开日志目录", self.open_log_directory)
             menu.addSeparator()
             menu.addAction("退出 ADB Team", self.quit_app)
             self.tray.setContextMenu(menu)
@@ -1123,6 +1181,8 @@ class MainWindow(QMainWindow):
             else:
                 self.notify("ADB Team", "正在登录或建立转发，请稍候。")
             return
+        LOG.info("托盘切换服务器 index=%s name=%s", index,
+                 self.profile_text(self.cfg["servers"][index]))
         self.auto_connect_after_switch = True
         self.notify("正在切换服务器", self.profile_text(self.cfg["servers"][index]))
         self.select_profile(index)
@@ -1143,11 +1203,30 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def log_health(self):
+        worker = self.worker.is_alive() if self.worker else False
+        LOG.info(
+            "健康检查 auth=%s worker=%s port=%s pending=%s fetching=%s "
+            "visible=%s threads=%s", self.auth, worker, self.port,
+            self.pending, self.fetching, self.isVisible(),
+            threading.active_count())
+
+    def open_log_directory(self):
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "打开日志目录", "无法创建日志目录：%s" % exc)
+            return
+        LOG.info("用户打开日志目录")
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_DIR))):
+            QMessageBox.warning(self, "打开日志目录", str(LOG_DIR))
+
     def notify(self, title, text):
         if self.tray and self.options.get("device_notifications"):
             self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def close_to_background(self):
+        LOG.info("窗口转入系统托盘")
         save_config(self.cfg, CONFIG)
         self.hide()
         if self.tray and not self.notified_to_tray:
@@ -1158,6 +1237,7 @@ class MainWindow(QMainWindow):
             self.notified_to_tray = True
 
     def quit_app(self):
+        LOG.info("用户退出客户端")
         self.closing = True
         if self.worker:
             self.worker.stop.set()
@@ -1211,7 +1291,7 @@ class MainWindow(QMainWindow):
     def settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("ADB Team 设置")
-        dialog.resize(500, 450)
+        dialog.resize(500, 520)
         dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
         outer.setContentsMargins(26, 22, 26, 20)
@@ -1241,6 +1321,13 @@ class MainWindow(QMainWindow):
         reset_close = QCheckBox("关闭窗口时重新询问")
         reset_close.setChecked(self.options.get("close_action", "ask") == "ask")
         card_layout.addWidget(reset_close)
+        log_row = QHBoxLayout()
+        log_hint = label("运行日志：%s" % LOG_FILE, "dialogText")
+        log_hint.setWordWrap(True)
+        log_row.addWidget(log_hint, 1)
+        log_row.addWidget(button("打开日志目录", self.open_log_directory,
+                                 "secondary"))
+        card_layout.addLayout(log_row)
         outer.addWidget(card)
         outer.addStretch()
         footer = QHBoxLayout()
@@ -1335,6 +1422,7 @@ class MainWindow(QMainWindow):
         self.new_key = value
 
     def finished(self):
+        LOG.info("客户端连接状态结束")
         self.worker = None
         self.auth = False
         self.snapshot = {}
@@ -1472,6 +1560,7 @@ class MainWindow(QMainWindow):
             self.edit_profile(index)
             return
         endpoint = "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
+        LOG.info("开始登录服务器 endpoint=%s", endpoint)
         if not self.login_request.active or self.login_request.endpoint != endpoint:
             self.login_request = LoginRequest()
             self.login_request.active = True
@@ -1508,6 +1597,7 @@ class MainWindow(QMainWindow):
 
     def check_devices(self):
         if self.fetching:
+            LOG.warning("上一轮 ADB 设备检查尚未结束，跳过本轮")
             return
         self.fetching = True
         path = self.current_profile().get("adb", "adb")
@@ -1515,6 +1605,7 @@ class MainWindow(QMainWindow):
             try:
                 ready, error = devices(path)
             except Exception as exc:
+                LOG.warning("ADB 设备检查失败 adb=%s", path, exc_info=True)
                 ready, error = "", str(exc)
             self.bridge.devices.emit(ready, error)
         threading.Thread(target=run, daemon=True).start()
@@ -1533,6 +1624,7 @@ class MainWindow(QMainWindow):
         cfg_host = self.current_profile().get("host", "")
         auto_connect = False
         if not self.auth:
+            LOG.info("服务器登录成功 host=%s", cfg_host)
             self.auth = True
             self.login_succeeded = True
             self.enter.setText("退出登录")
@@ -1662,6 +1754,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    setup_logging()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)

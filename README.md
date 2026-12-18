@@ -256,10 +256,13 @@ adb -H 127.0.0.1 -P 5030 devices -l
 
 - 关闭主窗口后程序会留在系统托盘，转发不会停止。
 - 右键托盘图标可以选择“设置”或“退出 ADB Team”。
+- 右键托盘图标或打开设置，可点“打开日志目录”查看运行日志。
 - 点击“断开转发”会释放当前端口。
 - 退出登录会结束当前转发；托盘菜单“退出 ADB Team”才会结束整个客户端。
 - 短暂断网后，如果原端口没有被其他人接管，可以尝试重连。
 - 被其他人接管后，旧客户端不能自动抢回原端口。
+
+客户端的运行日志位于 `~/.adb-team/logs/client.log`，按 2 MB 自动轮转并保留 5 份历史日志。原生崩溃信息写入同目录的 `client-crash.log`；日志会记录连接切换、重试、设备检查失败和每分钟健康状态，不记录密码。
 
 ## 在服务器上执行 ADB 命令
 
@@ -539,8 +542,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.15
-git push origin v1.1.15
+git tag v1.1.16
+git push origin v1.1.16
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -560,7 +563,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.15 --version 1.1.15 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.16 --version 1.1.16 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。

@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "一键更新服务端只上传四个远端服务端文件，管理端始终留在本机；压缩包混入其他文件时会拒绝更新。更新后会显示 1.1.15。"
+          $notes = "客户端新增滚动运行日志、崩溃日志和每分钟健康心跳，并为 ADB 设备检查增加超时保护。更新后会显示 1.1.16。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
