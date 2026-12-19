@@ -585,6 +585,103 @@ class Validation(unittest.TestCase):
             team_admin.Link = original_link
             team_admin.service_status = original_status
 
+    def test_service_snapshot_preserves_lease_details(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        class DummySSH:
+            def close(self):
+                pass
+
+        class DummyLink:
+            def __init__(self, ssh, cfg):
+                pass
+
+            def status(self):
+                return {
+                    "pool": {"total": 3, "free": 2, "used": 1, "ports": []},
+                    "leases": [{"port": 5030, "username": "user",
+                                "hostname": "PC", "device_serial": "SERIAL",
+                                "state": "active", "online": True}],
+                }
+
+        QApplication.instance() or QApplication([])
+        original_login = team_admin.login
+        original_link = team_admin.Link
+        original_status = team_admin.service_status
+        try:
+            team_admin.login = lambda cfg: DummySSH()
+            team_admin.Link = DummyLink
+            team_admin.service_status = lambda cfg: {
+                "pid": 123, "version": "3", "log": "ready"}
+            state = team_admin.service_snapshot({
+                "host": "server", "ssh_user": "user", "password": "password",
+                "service_dir": "~/adb-team"})
+            self.assertEqual(state["used"], 1)
+            self.assertEqual(state["leases"][0]["device_serial"], "SERIAL")
+        finally:
+            team_admin.login = original_login
+            team_admin.Link = original_link
+            team_admin.service_status = original_status
+
+    def test_admin_service_log_and_active_users_dialog(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication, QTableWidget
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        window = None
+        original_exec = team_admin.QDialog.exec
+        captured = []
+        try:
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [{
+                "name": "server", "host": "127.0.0.1", "ssh_user": "user",
+                "ssh_port": 22, "api_port": 8000,
+            }]
+            window.service_states[0] = {
+                "state": "运行中", "pid": 1, "ports": 3, "free": 2, "used": 1,
+                "detail": "ok", "operation": "first\nsecond",
+                "log": "line one\nline two",
+                "leases": [{"port": 5030, "username": "alice",
+                            "hostname": "PC-A", "device_serial": "ABC123",
+                            "state": "active", "online": True}],
+            }
+            window.refresh_profiles()
+            window.render_service_table()
+            used_cell = window.service_table.cellWidget(0, 6)
+            self.assertIsNotNone(used_cell)
+            used_button = used_cell.findChild(team_admin.QPushButton)
+            self.assertEqual(used_button.text(), "1")
+
+            def inspect_dialog(dialog):
+                if dialog.windowTitle().startswith("服务详情"):
+                    text = dialog.findChild(team_admin.QPlainTextEdit)
+                    captured.append(("log", text.toPlainText()))
+                elif dialog.windowTitle().startswith("端口使用情况"):
+                    table = dialog.findChild(QTableWidget)
+                    captured.append((
+                        "leases",
+                        [table.horizontalHeaderItem(i).text() for i in range(6)],
+                        [table.item(0, i).text() for i in range(5)]))
+                return 0
+
+            team_admin.QDialog.exec = inspect_dialog
+            window.show_service_detail(window.service_table.model().index(0, 0))
+            window.show_active_leases(0)
+            self.assertIn("line one\nline two", captured[0][1])
+            self.assertEqual(captured[1][1],
+                             ["端口", "状态", "使用人", "计算机", "设备序列号", "操作"])
+            self.assertEqual(captured[1][2], ["5030", "使用中", "alice", "PC-A", "ABC123"])
+        finally:
+            team_admin.QDialog.exec = original_exec
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_client_has_no_service_manager(self):
         """The ordinary client must not expose any admin/service management UI."""
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

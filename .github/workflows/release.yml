@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "客户端新增滚动运行日志、崩溃日志和每分钟健康心跳，并为 ADB 设备检查增加超时保护。更新后会显示 1.1.16。"
+          $notes = "管理端服务日志改为多行显示；点击使用中人数可查看端口、用户、计算机、设备序列号等详情。更新后会显示 1.1.17。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

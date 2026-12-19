@@ -217,6 +217,7 @@ DPAPI 加密后保存在当前 Windows 用户目录，不能直接在其他电�
 - 管理接口是否正常；
 - 当前端口总数、空闲端口和使用中端口；
 - 失败原因和最近日志，双击服务器可查看。
+- 日志保留原始换行并支持滚动；“使用中”人数可点击，查看端口、状态、使用人、计算机、设备序列号和操作详情。
 
 服务已处于“运行中”时，该行的“开启”按钮会置灰，避免重复启动；日志提示只出现在服务器条目上，表格空白区域不会显示操作提示。
 
@@ -542,8 +543,8 @@ Remove-Item Env:TEAM_TEST_ADB
 `APP_VERSION`，然后提交并推送与版本完全一致的标签：
 
 ```text
-git tag v1.1.16
-git push origin v1.1.16
+git tag v1.1.17
+git push origin v1.1.17
 ```
 
 标签触发工作流后会自动运行测试、构建 `AdbForwardTeam.exe` 和
@@ -563,7 +564,7 @@ Windows 会显示一次 UAC 确认；普通成员接受后即可完成更新。�
 若需要手工创建发布清单，可在两个 EXE 已生成后运行：
 
 ```text
-python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.16 --version 1.1.16 --dist dist --notes "更新说明"
+python release_manifest.py --repository Jacob0127/AdbTeam --tag v1.1.17 --version 1.1.17 --dist dist --notes "更新说明"
 ```
 
 不要发布个人配置、SSH 密钥或日志。

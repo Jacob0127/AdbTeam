@@ -7,15 +7,16 @@
 """
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
     QSystemTrayIcon,
 )
 
@@ -92,7 +93,7 @@ def service_snapshot(profile):
     """Read one server's HTTP health status and process state over SSH."""
     cfg = service_config(profile)
     result = {"state": "离线", "detail": "服务未运行", "pid": "", "ports": 0,
-              "free": 0, "used": 0, "log": ""}
+              "free": 0, "used": 0, "log": "", "leases": []}
     try:
         ssh = login(cfg)
     except NewHost as exc:
@@ -119,7 +120,8 @@ def service_snapshot(profile):
     if data is not None:
         pool = data["pool"]
         result.update(state="运行中", detail="HTTP 管理接口正常",
-                      ports=pool["total"], free=pool["free"], used=pool["used"])
+                      ports=pool["total"], free=pool["free"], used=pool["used"],
+                      leases=data.get("leases", []), pool=pool)
     elif process.get("pid"):
         result.update(state="异常", detail=http_error or "进程存在，但管理接口不可达")
     return result
@@ -1002,6 +1004,7 @@ class MainWindow(QMainWindow):
                   "待确认": "#a3741c"}
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
+            self.service_table.removeCellWidget(i, 6)
             status = state.get("state", "未检查")
             for key in ("pid", "ports", "free", "used"):
                 state.setdefault(key, "—")
@@ -1019,6 +1022,21 @@ class MainWindow(QMainWindow):
                 elif value not in (None, ""):
                     item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
+            try:
+                used_count = int(state.get("used") or 0)
+            except (TypeError, ValueError):
+                used_count = 0
+            if used_count > 0:
+                used_cell = QWidget()
+                used_layout = QHBoxLayout(used_cell)
+                used_layout.setContentsMargins(2, 0, 2, 0)
+                used_button = button(
+                    str(used_count), lambda _, n=i: self.show_active_leases(n),
+                    "ghostSmall")
+                used_button.setFixedSize(48, 26)
+                used_button.setToolTip("查看使用中的用户和设备详情")
+                used_layout.addWidget(used_button)
+                self.service_table.setCellWidget(i, 6, used_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
             row.setContentsMargins(6, 0, 6, 0)
@@ -1054,13 +1072,88 @@ class MainWindow(QMainWindow):
         layout.addWidget(label(self.profile_text(profile), "dialogTitle"))
         layout.addWidget(label("状态：%s  ·  PID：%s" % (
             state.get("state", "未检查"), state.get("pid") or "—"), "dialogText"))
-        text = QLineEdit()
+        text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setMinimumHeight(220)
-        text.setAlignment(Qt.AlignmentFlag.AlignTop)
-        text.setText((state.get("operation") or "") + "\n" +
-                     (state.get("log") or "暂无日志"))
+        text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        text.setFont(QFont("Consolas", 10))
+        text.setPlainText((state.get("operation") or "") + "\n\n" +
+                          (state.get("log") or "暂无日志"))
         layout.addWidget(text, 1)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("关闭", dialog.accept, "ghostSmall"))
+        layout.addLayout(footer)
+        dialog.exec()
+
+    def show_active_leases(self, index):
+        if not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        profile = self.cfg["servers"][index]
+        state = self.service_states.get(index, {})
+        leases = list(state.get("leases") or [])
+        if not leases:
+            QMessageBox.information(self, "使用中用户", "当前没有使用中的端口。")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("端口使用情况 · " + self.profile_text(profile))
+        dialog.resize(920, 480)
+        dialog.setStyleSheet(STYLE)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(12)
+        layout.addWidget(label("端口使用情况", "dialogTitle"))
+        layout.addWidget(label("服务器：%s    使用中：%s" % (
+            self.profile_text(profile), len(leases)), "dialogText"))
+        table = QTableWidget(len(leases), 6)
+        table.setObjectName("serviceTable")
+        table.setHorizontalHeaderLabels(
+            ["端口", "状态", "使用人", "计算机", "设备序列号", "操作"])
+        table.verticalHeader().hide()
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column, width in ((0, 72), (1, 82), (5, 88)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            table.setColumnWidth(column, width)
+
+        def show_lease(lease):
+            QMessageBox.information(
+                dialog, "使用详情",
+                "端口：%s\n使用人：%s\n计算机：%s\n设备序列号：%s\n"
+                "ADB 版本：%s\n连接时间：%s\n流数量：%s" % (
+                    lease.get("port") or "—", lease.get("username") or "—",
+                    lease.get("hostname") or "—", lease.get("device_serial") or "—",
+                    lease.get("adb_version") or "—",
+                    time.strftime("%Y-%m-%d %H:%M:%S",
+                                  time.localtime(lease.get("created_at", 0))),
+                    lease.get("streams", 0)))
+
+        for row_index, lease in enumerate(leases):
+            values = [lease.get("port"), "使用中" if lease.get("online", True) else "离线",
+                      lease.get("username"), lease.get("hostname"),
+                      lease.get("device_serial")]
+            for column, value in enumerate(values):
+                text = str(value if value not in (None, "") else "—")
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(text)
+                if column == 1:
+                    item.setForeground(QColor("#168269" if lease.get("online", True)
+                                              else "#7b899d"))
+                table.setItem(row_index, column, item)
+            action = button("查看", lambda _, item=lease: show_lease(item),
+                            "ghostSmall")
+            action.setFixedSize(72, 26)
+            cell = QWidget()
+            cell_layout = QHBoxLayout(cell)
+            cell_layout.setContentsMargins(2, 0, 2, 0)
+            cell_layout.addWidget(action)
+            table.setCellWidget(row_index, 5, cell)
+        table.verticalHeader().setDefaultSectionSize(40)
+        layout.addWidget(table, 1)
         footer = QHBoxLayout()
         footer.addStretch()
         footer.addWidget(button("关闭", dialog.accept, "ghostSmall"))
