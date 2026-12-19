@@ -654,6 +654,8 @@ class Validation(unittest.TestCase):
             self.assertIsNotNone(used_cell)
             used_button = used_cell.findChild(team_admin.QPushButton)
             self.assertEqual(used_button.text(), "1")
+            self.assertEqual(window.service_table.item(0, 6).text(), "")
+            self.assertEqual(used_button.objectName(), "usedCount")
 
             def inspect_dialog(dialog):
                 if dialog.windowTitle().startswith("服务详情"):

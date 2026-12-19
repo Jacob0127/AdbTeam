@@ -207,6 +207,11 @@ QPushButton#icon {
 QPushButton#icon:hover { background:#eef5ff; border-color:#9cbbe9; color:#2f6fde; }
 QPushButton#ghostSmall { background:transparent; border:1px solid transparent; color:#5d6f87; padding:5px 8px; }
 QPushButton#ghostSmall:hover { background:#eef4fb; border-color:#dae5f2; }
+QPushButton#usedCount {
+    background:#eef4ff; border:1px solid #d9e7ff; color:#2865cb;
+    border-radius:7px; padding:2px 6px; font-weight:600;
+}
+QPushButton#usedCount:hover { background:#e2edff; border-color:#a9c6f4; }
 QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
 QPushButton#danger:disabled, QPushButton#dangerSmall:disabled, QPushButton#icon:disabled {
     background:#f1f4f8; color:#9aa8ba; border-color:#e7ecf3;
@@ -1008,12 +1013,21 @@ class MainWindow(QMainWindow):
             status = state.get("state", "未检查")
             for key in ("pid", "ports", "free", "used"):
                 state.setdefault(key, "—")
+            try:
+                used_count = int(state.get("used") or 0)
+            except (TypeError, ValueError):
+                used_count = 0
             values = [self.profile_text(profile),
                       "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22)),
                       status, state["pid"], state["ports"], state["free"],
-                      state["used"], state.get("detail", "等待检查")]
+                      "" if used_count > 0 else state["used"],
+                      state.get("detail", "等待检查")]
             for j, value in enumerate(values):
-                item = QTableWidgetItem(str(value if value not in (None, "") else "—"))
+                if j == 6 and used_count > 0:
+                    item = QTableWidgetItem("")
+                else:
+                    item = QTableWidgetItem(
+                        str(value if value not in (None, "") else "—"))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if j == 2:
                     item.setForeground(QColor(colors.get(status, "#7b899d")))
@@ -1022,17 +1036,13 @@ class MainWindow(QMainWindow):
                 elif value not in (None, ""):
                     item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
-            try:
-                used_count = int(state.get("used") or 0)
-            except (TypeError, ValueError):
-                used_count = 0
             if used_count > 0:
                 used_cell = QWidget()
                 used_layout = QHBoxLayout(used_cell)
                 used_layout.setContentsMargins(2, 0, 2, 0)
                 used_button = button(
                     str(used_count), lambda _, n=i: self.show_active_leases(n),
-                    "ghostSmall")
+                    "usedCount")
                 used_button.setFixedSize(48, 26)
                 used_button.setToolTip("查看使用中的用户和设备详情")
                 used_layout.addWidget(used_button)
