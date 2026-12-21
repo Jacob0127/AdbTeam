@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
         table_header = self.service_table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         for index, width in ((0, 115), (1, 145), (2, 70), (3, 55), (4, 48),
-                             (5, 45), (6, 50), (8, 178)):
+                             (5, 45), (6, 72), (8, 178)):
             table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
@@ -1039,13 +1039,13 @@ class MainWindow(QMainWindow):
             if used_count > 0:
                 used_cell = QWidget()
                 used_layout = QHBoxLayout(used_cell)
-                used_layout.setContentsMargins(2, 0, 2, 0)
+                used_layout.setContentsMargins(0, 0, 0, 0)
                 used_button = button(
                     str(used_count), lambda _, n=i: self.show_active_leases(n),
                     "usedCount")
-                used_button.setFixedSize(48, 26)
+                used_button.setFixedSize(56, 26)
                 used_button.setToolTip("查看使用中的用户和设备详情")
-                used_layout.addWidget(used_button)
+                used_layout.addWidget(used_button, 0, Qt.AlignmentFlag.AlignCenter)
                 self.service_table.setCellWidget(i, 6, used_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
