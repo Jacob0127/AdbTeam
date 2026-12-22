@@ -906,6 +906,29 @@ class Validation(unittest.TestCase):
                 finally:
                     package.unlink(missing_ok=True)
 
+        # Fresh deployment to an empty directory must install and start the service.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            package = root.parent / (root.name + ".zip")
+            try:
+                with zipfile.ZipFile(package, "w") as archive:
+                    archive.writestr("team_server.py", "new-good")
+                    archive.writestr("team_service.py", service)
+                    archive.writestr("ai_adb.py", "new-good")
+                    archive.writestr("README.md", "new-good")
+                env = dict(os.environ)
+                env["ADB_UPDATE_ZIP"] = str(package)
+                env["ADB_FORCE_START"] = "1"
+                result = subprocess.run(
+                    [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE],
+                    cwd=root, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+                self.assertEqual((root / "team_server.py").read_text(), "new-good")
+                self.assertTrue((root / "running.flag").exists())
+            finally:
+                package.unlink(missing_ok=True)
+
     def test_admin_updates_all_server_packages(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from pathlib import Path
@@ -942,6 +965,105 @@ class Validation(unittest.TestCase):
         finally:
             team_admin.server_package_path = original_path
             team_admin.validate_server_package = original_validate
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_admin_per_server_update_and_deploy_path(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from pathlib import Path
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        original_path = team_admin.server_package_path
+        original_validate = team_admin.validate_server_package
+        original_input = team_admin.QInputDialog.getText
+        window = None
+        try:
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [{"name": "目标服务器", "host": "127.0.0.1",
+                                       "ssh_user": "user", "ssh_port": 22,
+                                       "api_port": 8000, "service_dir": ""}]
+            package = Path("D:/ideaCode/adbtool/dist/adb-team-server.zip")
+            team_admin.server_package_path = lambda: package
+            team_admin.validate_server_package = lambda path: {"size": 2048}
+            window.confirm = lambda title, text: True
+            calls = []
+            window.run_service_action = (
+                lambda action, indexes, confirmed=False, package_path=None,
+                target_directory=None, start_if_stopped=False:
+                calls.append((action, list(indexes), package_path,
+                              target_directory, start_if_stopped)))
+            window.update_server_package(0)
+            self.assertEqual(calls[0], ("update", [0], package, None, False))
+
+            team_admin.QInputDialog.getText = lambda *args, **kwargs: (
+                "~/chosen-adb-team", True)
+            window.prompt_deploy_server(0)
+            self.assertEqual(window.cfg["servers"][0]["service_dir"],
+                             "~/chosen-adb-team")
+            self.assertEqual(calls[1], ("update", [0], package,
+                                        "~/chosen-adb-team", True))
+            prompted = []
+            window.prompt_deploy_server = lambda i: prompted.append(i)
+            window.service_row_updated(0, {
+                "state": "未找到", "detail": "未找到 team_service.py",
+                "pid": "", "ports": 0, "free": 0, "used": 0,
+                "log": "", "needs_deploy": True,
+            })
+            QTest.qWait(20)
+            self.assertEqual(prompted, [0])
+        finally:
+            team_admin.server_package_path = original_path
+            team_admin.validate_server_package = original_validate
+            team_admin.QInputDialog.getText = original_input
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_admin_edit_preserves_other_service_states(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        original_dialog = team_admin.MainWindow.profile_dialog
+        window = None
+        try:
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "one", "host": "127.0.0.1", "ssh_user": "u1",
+                 "ssh_port": 22, "api_port": 8000, "service_dir": "~/adb-team"},
+                {"name": "two", "host": "127.0.0.2", "ssh_user": "u2",
+                 "ssh_port": 22, "api_port": 8000, "service_dir": "~/adb-team"},
+            ]
+            window.service_states = {
+                0: {"state": "运行中", "pid": 1, "ports": 3, "free": 2,
+                    "used": 1, "detail": "ok", "leases": []},
+                1: {"state": "运行中", "pid": 2, "ports": 3, "free": 3,
+                    "used": 0, "detail": "ok", "leases": []},
+            }
+            window.refresh_profiles()
+            renamed = dict(window.cfg["servers"][0], name="one-renamed")
+            team_admin.MainWindow.profile_dialog = (
+                lambda self, profile, title: dict(renamed))
+            window.edit_profile(0)
+            self.assertIn(0, window.service_states)
+            self.assertIn(1, window.service_states)
+
+            changed = dict(renamed, host="127.0.0.9")
+            team_admin.MainWindow.profile_dialog = (
+                lambda self, profile, title: dict(changed))
+            window.edit_profile(0)
+            self.assertNotIn(0, window.service_states)
+            self.assertIn(1, window.service_states)
+        finally:
+            team_admin.MainWindow.profile_dialog = original_dialog
             if window is not None:
                 window.closing = True
                 window.hide()
@@ -1023,14 +1145,15 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_metrics["running"].text(), "2")
             cell = window.service_table.cellWidget(0, 8)
             buttons = cell.findChildren(team_admin.QPushButton)
-            self.assertEqual([item.text() for item in buttons], ["开启", "关闭"])
+            self.assertEqual([item.text() for item in buttons], ["开启", "关闭", "更新"])
             self.assertFalse(buttons[0].isEnabled())
             self.assertTrue(buttons[1].isEnabled())
+            self.assertTrue(buttons[2].isEnabled())
             self.assertEqual(window.service_table.toolTip(), "")
             self.assertIn("双击 one 可查看最近服务日志",
                           window.service_table.item(0, 0).toolTip())
-            self.assertEqual(buttons[0].width(), 76)
-            self.assertEqual(window.service_table.columnWidth(8), 178)
+            self.assertEqual(buttons[0].width(), 64)
+            self.assertEqual(window.service_table.columnWidth(8), 216)
         finally:
             if window is not None:
                 window.closing = True

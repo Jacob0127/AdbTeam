@@ -27,6 +27,13 @@ class TaskError(RequestError):
         self.error = error
 
 
+class ServiceNotFound(TaskError):
+    """No deployed ADB Team service was found on the remote host."""
+
+    def __init__(self, message):
+        super().__init__(message, refresh=False)
+
+
 class NewHost(Exception):
     pass
 
@@ -226,6 +233,13 @@ def service_status(cfg):
 
 SERVER_PACKAGE_FILES = ("team_server.py", "team_service.py", "ai_adb.py", "README.md")
 MAX_SERVER_PACKAGE_SIZE = 20 * 1024 * 1024
+PREPARE_REMOTE_DIRECTORY = r'''
+import os
+from pathlib import Path
+path = Path(os.environ["ADB_TARGET_DIR"]).expanduser()
+path.mkdir(parents=True, exist_ok=True)
+print(path.resolve())
+'''
 
 
 def validate_server_package(path):
@@ -295,6 +309,7 @@ def is_running():
     return result.returncode == 0 and result.stdout.strip().lower().startswith("running")
 
 was_running = is_running()
+force_start = os.environ.get("ADB_FORCE_START") == "1"
 try:
     with zipfile.ZipFile(str(archive_path)) as archive:
         names = set(archive.namelist())
@@ -321,7 +336,7 @@ try:
             temporary = root / (name + ".update")
             shutil.copy2(str(stage / name), str(temporary))
             os.replace(str(temporary), str(root / name))
-        if was_running:
+        if was_running or force_start:
             started = run("team_service.py", "start")
             healthy = False
             for unused in range(10):
@@ -353,16 +368,32 @@ finally:
 '''
 
 
-def update_server_package(cfg, package_path):
+def update_server_package(cfg, package_path, target_directory=None,
+                          start_if_stopped=False):
     """Upload and atomically replace the service package, with rollback on failure."""
     info = validate_server_package(package_path)
     ssh = login(cfg)
     remote_zip = ""
     try:
-        directory, error = resolve_service_directory_connection(
-            ssh, cfg.get("service_dir"))
-        if error:
-            raise TaskError(error, refresh=False)
+        if target_directory:
+            prepare = "ADB_TARGET_DIR=%s python3 -c %s" % (
+                shlex.quote(str(target_directory)),
+                shlex.quote(PREPARE_REMOTE_DIRECTORY))
+            _, stdout, stderr = ssh.exec_command(prepare, timeout=20)
+            directory = stdout.read(4096).decode("utf8", "replace").strip()
+            error = stderr.read(4096).decode("utf8", "replace").strip()
+            code = stdout.channel.recv_exit_status()
+            if code != 0 or not directory:
+                raise TaskError(
+                    (error or "无法创建远端服务目录").splitlines()[-1],
+                    refresh=True, error=error)
+        else:
+            directory, error = resolve_service_directory_connection(
+                ssh, cfg.get("service_dir"))
+            if error:
+                if "未找到 team_service.py" in error:
+                    raise ServiceNotFound(error)
+                raise TaskError(error, refresh=False)
         remote_zip = posixpath.join(
             directory, ".adb-team-update-%s-%s.zip" % (int(time.time()), os.getpid()))
         sftp = ssh.open_sftp()
@@ -370,8 +401,9 @@ def update_server_package(cfg, package_path):
             sftp.put(os.fspath(package_path), remote_zip)
         finally:
             sftp.close()
-        command = "cd -- %s && ADB_UPDATE_ZIP=%s python3 -c %s" % (
+        command = "cd -- %s && ADB_UPDATE_ZIP=%s ADB_FORCE_START=%s python3 -c %s" % (
             remote_directory(directory), shlex.quote(remote_zip),
+            "1" if start_if_stopped else "0",
             shlex.quote(REMOTE_UPDATE_PACKAGE))
         _, stdout, stderr = ssh.exec_command(command, timeout=120)
         output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()

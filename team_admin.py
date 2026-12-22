@@ -15,14 +15,14 @@ from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
     QPlainTextEdit, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
     QSystemTrayIcon,
 )
 
 from admin_auth import require_admin_login
 from team_link import (
-    Link, NewHost, RequestError, TaskError, login, remote_service,
+    Link, NewHost, RequestError, ServiceNotFound, TaskError, login, remote_service,
     service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
@@ -127,12 +127,15 @@ def service_snapshot(profile):
     return result
 
 
-def service_command(profile, action, package_path=None):
+def service_command(profile, action, package_path=None, target_directory=None,
+                    start_if_stopped=False):
     """Apply one lifecycle action and return the refreshed snapshot."""
     cfg = service_config(profile)
     try:
         if action == "update":
-            result = update_server_package(cfg, package_path)
+            result = update_server_package(
+                cfg, package_path, target_directory=target_directory,
+                start_if_stopped=start_if_stopped)
         else:
             result = remote_service(cfg, action)
     except NewHost as exc:
@@ -451,7 +454,7 @@ class MainWindow(QMainWindow):
         table_header = self.service_table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         for index, width in ((0, 115), (1, 145), (2, 70), (3, 55), (4, 48),
-                             (5, 45), (6, 72), (8, 178)):
+                             (5, 45), (6, 72), (8, 216)):
             table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
@@ -626,12 +629,20 @@ class MainWindow(QMainWindow):
         data = self.profile_dialog(original, "编辑服务器")
         if data is None:
             return
+        connection_changed = any(
+            str(data.get(key) or "") != str(original.get(key) or "")
+            for key in ("host", "ssh_user", "ssh_port", "api_port",
+                        "service_dir", "key"))
         if (str(data.get("host")) != str(original.get("host")) or
                 str(data.get("ssh_port")) != str(original.get("ssh_port"))):
             data["fingerprint"] = ""
         self.cfg["servers"][index] = data
         self.save()
-        self.invalidate_service_states()
+        if connection_changed:
+            self.service_states.pop(index, None)
+            self.job_results.pop(index, None)
+            self.render_service_table()
+            self.render_service_metrics()
         self.refresh_profiles()
 
     def delete_profile(self, index):
@@ -852,19 +863,43 @@ class MainWindow(QMainWindow):
         self.run_service_action("start" if start else "stop", range(count),
                                 confirmed=True)
 
-    def update_all_server_packages(self):
-        if self.service_running or not self.cfg.get("servers"):
-            return
+    def prepared_server_package(self):
         package = server_package_path()
         if package is None:
             QMessageBox.warning(
                 self, "更新服务端",
                 "未找到 adb-team-server.zip。请把它放在管理端 EXE 同目录后重试。")
-            return
+            return None, None
         try:
             info = validate_server_package(package)
         except ValueError as exc:
             QMessageBox.warning(self, "更新服务端", str(exc))
+            return None, None
+        return package, info
+
+    def update_server_package(self, index):
+        if self.service_running or not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        package, info = self.prepared_server_package()
+        if package is None:
+            return
+        name = self.profile_text(self.cfg["servers"][index])
+        if not self.confirm(
+                "更新服务端 · " + name,
+                "管理端仍在本机运行，不会上传管理端程序。\n\n"
+                "仅通过 SSH 将 %s（%s KB）中的四个服务端文件更新到“%s”。"
+                "如果远端找不到服务，会提示你选择部署目录。\n\n"
+                "运行中的服务会短暂重启，确认继续？" %
+                (package.name, max(1, (info["size"] + 1023) // 1024), name)):
+            return
+        self.run_service_action("update", [index], confirmed=True,
+                                package_path=package)
+
+    def update_all_server_packages(self):
+        if self.service_running or not self.cfg.get("servers"):
+            return
+        package, info = self.prepared_server_package()
+        if package is None:
             return
         count = len(self.cfg["servers"])
         if not self.confirm(
@@ -876,6 +911,34 @@ class MainWindow(QMainWindow):
             return
         self.run_service_action("update", range(count), confirmed=True,
                                 package_path=package)
+
+    def prompt_deploy_server(self, index):
+        if self.service_running:
+            return
+        if not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        package, unused = self.prepared_server_package()
+        if package is None:
+            return
+        profile = self.cfg["servers"][index]
+        name = self.profile_text(profile)
+        path, accepted = QInputDialog.getText(
+            self, "部署服务端",
+            "在服务器“%s”上没有找到 ADB Team 服务。\n"
+            "请输入要部署到的远端目录（例如 ~/adb-team）：" % name,
+            QLineEdit.EchoMode.Normal, profile.get("service_dir") or "~/adb-team")
+        if not accepted:
+            return
+        path = str(path or "").strip()
+        if not path or len(path) > 1024 or any(ord(ch) < 32 for ch in path):
+            QMessageBox.warning(self, "部署服务端", "远端目录格式无效。")
+            return
+        profile["service_dir"] = path
+        self.save()
+        self.refresh_profiles()
+        self.run_service_action("update", [index], confirmed=True,
+                                package_path=package, target_directory=path,
+                                start_if_stopped=True)
 
     def accept_host_key(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -893,7 +956,8 @@ class MainWindow(QMainWindow):
         self.save()
         self.run_service_action(None, [index])
 
-    def run_service_action(self, action, indexes, confirmed=False, package_path=None):
+    def run_service_action(self, action, indexes, confirmed=False, package_path=None,
+                           target_directory=None, start_if_stopped=False):
         if self.service_running:
             return
         indexes = list(indexes)
@@ -921,7 +985,8 @@ class MainWindow(QMainWindow):
                 for index, profile in jobs_to_run:
                     if action == "update":
                         future = executor.submit(
-                            service_command, profile, action, package_path)
+                            service_command, profile, action, package_path,
+                            target_directory, start_if_stopped)
                     elif action:
                         future = executor.submit(service_command, profile, action)
                     else:
@@ -935,6 +1000,10 @@ class MainWindow(QMainWindow):
                         state = {"state": "待确认", "detail": "首次连接，请核对 SSH 主机指纹",
                                  "fingerprint": exc.fingerprint, "pid": "", "ports": 0,
                                  "free": 0, "used": 0, "log": ""}
+                    except ServiceNotFound as exc:
+                        state = {"state": "未找到", "detail": str(exc),
+                                 "pid": "", "ports": 0, "free": 0, "used": 0,
+                                 "log": "", "needs_deploy": True}
                     except Exception as exc:
                         detail = str(exc)
                         state = {"state": "异常", "detail": detail, "pid": "",
@@ -966,12 +1035,15 @@ class MainWindow(QMainWindow):
     def service_row_updated(self, index, state):
         if not 0 <= index < len(self.cfg.get("servers", [])):
             return
+        needs_deploy = bool(state.pop("needs_deploy", False))
         self.service_states[index] = state
         self.job_results[index] = state
         self.service_completed += 1
         self.render_service_table()
         self.render_service_metrics()
         self.note("正在处理 %s/%s" % (self.service_completed, self.service_total))
+        if needs_deploy:
+            QTimer.singleShot(0, lambda n=index: self.prompt_deploy_server(n))
 
     def service_finished(self, unused):
         self.service_running = False
@@ -1006,7 +1078,7 @@ class MainWindow(QMainWindow):
         servers = self.cfg.get("servers", [])
         self.service_table.setRowCount(len(servers))
         colors = {"运行中": "#168269", "离线": "#7b899d", "异常": "#c05a3b",
-                  "待确认": "#a3741c"}
+                  "待确认": "#a3741c", "未找到": "#a3741c"}
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
             self.service_table.removeCellWidget(i, 6)
@@ -1049,8 +1121,8 @@ class MainWindow(QMainWindow):
                 self.service_table.setCellWidget(i, 6, used_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
-            row.setContentsMargins(6, 0, 6, 0)
-            row.setSpacing(5)
+            row.setContentsMargins(4, 0, 4, 0)
+            row.setSpacing(4)
             if status == "待确认":
                 control = button("确认指纹", lambda _, n=i: self.accept_host_key(n),
                                  "secondary")
@@ -1061,10 +1133,13 @@ class MainWindow(QMainWindow):
                                "secondary")
                 stop = button("关闭", lambda _, n=i: self.service_action(n, False),
                               "danger")
+                update = button("更新", lambda _, n=i: self.update_server_package(n),
+                                "secondary")
                 start.setEnabled(not self.service_running and status != "运行中")
                 stop.setEnabled(not self.service_running and status == "运行中")
-                for control in (start, stop):
-                    control.setFixedSize(76, 28)
+                update.setEnabled(not self.service_running)
+                for control in (start, stop, update):
+                    control.setFixedSize(64, 28)
                     row.addWidget(control)
             self.service_table.setCellWidget(i, 8, cell)
         self.service_table.verticalHeader().setDefaultSectionSize(42)

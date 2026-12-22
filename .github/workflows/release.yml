@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "扩大管理端使用中人数列并居中按钮，修复数字显示不完整。更新后会显示 1.1.19。"
+          $notes = "管理端支持单台更新和选择目录部署服务；编辑服务器时不再重置其他行状态。更新后会显示 1.1.20。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
