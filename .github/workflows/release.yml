@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端新增开机自启动管理：支持全部开启/关闭和单台开启/关闭，优先使用 systemd 用户服务并支持 crontab 回退。更新后会显示 1.1.23。"
+          $notes = "统一管理端顶部按钮尺寸，加宽自启按钮文字；服务状态表移除服务器名称列，以 IP 地址展示，并支持自由拖动调整所有列宽。更新后会显示 1.1.24。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

@@ -329,6 +329,16 @@ QPushButton#usedCount {
     border-radius:7px; padding:2px 6px; font-weight:600;
 }
 QPushButton#usedCount:hover { background:#e2edff; border-color:#a9c6f4; }
+QPushButton#headerAction, QPushButton#headerPrimary {
+    border-radius:8px; padding:0 6px; font-weight:600; min-height:32px; max-height:32px;
+}
+QPushButton#headerAction { background:#ffffff; border:1px solid #d4deeb; color:#344966; }
+QPushButton#headerAction:hover { background:#f5f9ff; border-color:#8eb1e8; color:#2459b3; }
+QPushButton#headerPrimary { background:#2f6fde; border:1px solid #2f6fde; color:#ffffff; }
+QPushButton#headerPrimary:hover { background:#255fc4; border-color:#255fc4; }
+QPushButton#headerAction:disabled, QPushButton#headerPrimary:disabled {
+    background:#f1f4f8; color:#9aa8ba; border-color:#e7ecf3;
+}
 QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
 QPushButton#danger:disabled, QPushButton#dangerSmall:disabled, QPushButton#icon:disabled {
     background:#f1f4f8; color:#9aa8ba; border-color:#e7ecf3;
@@ -675,29 +685,30 @@ class MainWindow(QMainWindow):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("服务状态", "pageTitle"))
-        heading.addWidget(label("并行检查、开启和关闭所有服务器上的 ADB Team 服务",
+        heading.addWidget(label("并行管理所有服务器上的 ADB Team 服务",
                                 "pageSubtitle"))
         header.addLayout(heading)
         header.addStretch()
-        self.service_refresh = button("刷新状态", self.refresh_services, "secondary")
+        self.service_refresh = button("刷新状态", self.refresh_services, "headerAction")
         self.service_package_update = button(
-            "更新服务端", self.update_all_server_packages, "secondary")
+            "更新服务端", self.update_all_server_packages, "headerAction")
         self.service_stop = button("全部关闭", lambda: self.service_all(False),
-                                   "dangerSmall")
+                                   "headerAction")
         self.service_toggle = button("全部开启", lambda: self.service_all(True),
-                                     "primary")
+                                     "headerPrimary")
         self.autostart_on = button("全开自启", lambda: self.autostart_all(True),
-                                   "secondary")
+                                   "headerAction")
         self.autostart_on.setToolTip("为所有服务器开启开机自启动")
         self.autostart_off = button("全关自启", lambda: self.autostart_all(False),
-                                    "dangerSmall")
+                                    "headerAction")
         self.autostart_off.setToolTip("关闭所有服务器的开机自启动")
         self.update_button = button("检查更新",
                                     lambda: self.check_updates(auto=False),
-                                    "secondary")
+                                    "headerAction")
         for control in (self.service_refresh, self.service_package_update,
                         self.service_stop, self.service_toggle, self.autostart_on,
                         self.autostart_off, self.update_button):
+            control.setFixedSize(90, 34)
             header.addWidget(control)
         body.addLayout(header)
 
@@ -728,10 +739,10 @@ class MainWindow(QMainWindow):
             self.service_metrics[key] = value
         body.addLayout(metrics)
 
-        self.service_table = QTableWidget(0, 10)
+        self.service_table = QTableWidget(0, 9)
         self.service_table.setObjectName("serviceTable")
         self.service_table.setHorizontalHeaderLabels(
-            ["服务器", "地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "自启", "操作"])
+            ["IP地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "自启", "操作"])
         self.service_table.verticalHeader().hide()
         self.service_table.setShowGrid(False)
         self.service_table.setAlternatingRowColors(True)
@@ -739,10 +750,10 @@ class MainWindow(QMainWindow):
             QTableWidget.SelectionBehavior.SelectRows)
         self.service_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table_header = self.service_table.horizontalHeader()
-        table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for index, width in ((0, 105), (1, 130), (2, 65), (3, 48), (4, 40),
-                             (5, 40), (6, 72), (8, 96), (9, 216)):
-            table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
+        table_header.setStretchLastSection(False)
+        table_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        table_header.setMinimumSectionSize(48)
+        for index, width in enumerate((145, 72, 52, 48, 48, 76, 220, 120, 216)):
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
         body.addWidget(self.service_table, 1)
@@ -1389,9 +1400,9 @@ class MainWindow(QMainWindow):
                   "待确认": "#a3741c", "未找到": "#a3741c"}
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
-            self.service_table.removeCellWidget(i, 6)
+            self.service_table.removeCellWidget(i, 5)
+            self.service_table.removeCellWidget(i, 7)
             self.service_table.removeCellWidget(i, 8)
-            self.service_table.removeCellWidget(i, 9)
             status = state.get("state", "未检查")
             for key in ("pid", "ports", "free", "used"):
                 state.setdefault(key, "—")
@@ -1399,22 +1410,21 @@ class MainWindow(QMainWindow):
                 used_count = int(state.get("used") or 0)
             except (TypeError, ValueError):
                 used_count = 0
-            values = [self.profile_text(profile),
-                      "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22)),
-                      status, state["pid"], state["ports"], state["free"],
+            values = [profile.get("host") or "—", status, state["pid"],
+                      state["ports"], state["free"],
                       "" if used_count > 0 else state["used"],
                       state.get("detail", "等待检查")]
             for j, value in enumerate(values):
-                if j == 6 and used_count > 0:
+                if j == 5 and used_count > 0:
                     item = QTableWidgetItem("")
                 else:
                     item = QTableWidgetItem(
                         str(value if value not in (None, "") else "—"))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if j == 2:
+                if j == 1:
                     item.setForeground(QColor(colors.get(status, "#7b899d")))
                 if j == 0:
-                    item.setToolTip("双击 %s 可查看最近服务日志" % values[0])
+                    item.setToolTip("双击服务器 %s 可查看最近服务日志" % values[0])
                 elif value not in (None, ""):
                     item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
@@ -1428,7 +1438,7 @@ class MainWindow(QMainWindow):
                 used_button.setFixedSize(56, 26)
                 used_button.setToolTip("查看使用中的用户和设备详情")
                 used_layout.addWidget(used_button, 0, Qt.AlignmentFlag.AlignCenter)
-                self.service_table.setCellWidget(i, 6, used_cell)
+                self.service_table.setCellWidget(i, 5, used_cell)
             auto_enabled = bool(state.get("autostart"))
             auto_cell = QWidget()
             auto_layout = QHBoxLayout(auto_cell)
@@ -1438,14 +1448,14 @@ class MainWindow(QMainWindow):
                 lambda _, n=i, enable=not auto_enabled:
                 self.autostart_action(n, enable),
                 "dangerSmall" if auto_enabled else "secondary")
-            auto_button.setFixedSize(84, 26)
+            auto_button.setFixedSize(100, 28)
             mode = state.get("autostart_mode") or "disabled"
             auto_button.setToolTip(
                 "当前已开启（%s），点击关闭开机自启动" % mode if auto_enabled
                 else "点击开启开机自启动")
             auto_button.setEnabled(not self.service_running)
             auto_layout.addWidget(auto_button, 0, Qt.AlignmentFlag.AlignCenter)
-            self.service_table.setCellWidget(i, 8, auto_cell)
+            self.service_table.setCellWidget(i, 7, auto_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
             row.setContentsMargins(4, 0, 4, 0)
@@ -1468,7 +1478,7 @@ class MainWindow(QMainWindow):
                 for control in (start, stop, update):
                     control.setFixedSize(64, 28)
                     row.addWidget(control)
-            self.service_table.setCellWidget(i, 9, cell)
+            self.service_table.setCellWidget(i, 8, cell)
         self.service_table.verticalHeader().setDefaultSectionSize(42)
 
     def show_service_detail(self, model_index):
@@ -1657,7 +1667,7 @@ def main():
         try:
             win.show()
             app.processEvents()
-            ready = (win.service_table.columnCount() == 10 and
+            ready = (win.service_table.columnCount() == 9 and
                      win.service_toggle.text() == "全部开启" and
                      "管理员专用" in win.windowTitle() and
                      len(win.service_metrics) == 5 and

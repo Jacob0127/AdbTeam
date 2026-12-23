@@ -650,14 +650,14 @@ class Validation(unittest.TestCase):
             }
             window.refresh_profiles()
             window.render_service_table()
-            used_cell = window.service_table.cellWidget(0, 6)
+            used_cell = window.service_table.cellWidget(0, 5)
             self.assertIsNotNone(used_cell)
             used_button = used_cell.findChild(team_admin.QPushButton)
             self.assertEqual(used_button.text(), "1")
-            self.assertEqual(window.service_table.item(0, 6).text(), "")
+            self.assertEqual(window.service_table.item(0, 5).text(), "")
             self.assertEqual(used_button.objectName(), "usedCount")
             self.assertEqual(used_button.width(), 56)
-            self.assertEqual(window.service_table.columnWidth(6), 72)
+            self.assertEqual(window.service_table.columnWidth(5), 76)
 
             def inspect_dialog(dialog):
                 if dialog.windowTitle().startswith("服务详情"):
@@ -1306,21 +1306,39 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_states[1]["state"], "运行中")
             self.assertFalse(window.service_running)
             self.assertEqual(window.service_metrics["running"].text(), "2")
-            auto_cell = window.service_table.cellWidget(0, 8)
+            auto_cell = window.service_table.cellWidget(0, 7)
             auto_button = auto_cell.findChild(team_admin.QPushButton)
             self.assertEqual(auto_button.text(), "开启自启")
+            self.assertEqual(auto_button.width(), 100)
             self.assertTrue(auto_button.isEnabled())
-            cell = window.service_table.cellWidget(0, 9)
+            cell = window.service_table.cellWidget(0, 8)
             buttons = cell.findChildren(team_admin.QPushButton)
             self.assertEqual([item.text() for item in buttons], ["开启", "关闭", "更新"])
             self.assertFalse(buttons[0].isEnabled())
             self.assertTrue(buttons[1].isEnabled())
             self.assertTrue(buttons[2].isEnabled())
             self.assertEqual(window.service_table.toolTip(), "")
-            self.assertIn("双击 one 可查看最近服务日志",
+            self.assertIn("双击服务器 127.0.0.1 可查看最近服务日志",
                           window.service_table.item(0, 0).toolTip())
             self.assertEqual(buttons[0].width(), 64)
-            self.assertEqual(window.service_table.columnWidth(9), 216)
+            self.assertEqual(window.service_table.columnWidth(8), 216)
+            headers = [window.service_table.horizontalHeaderItem(i).text()
+                       for i in range(window.service_table.columnCount())]
+            self.assertEqual(headers, ["IP地址", "状态", "PID", "端口", "空闲",
+                                       "使用中", "说明", "自启", "操作"])
+            table_header = window.service_table.horizontalHeader()
+            self.assertTrue(all(table_header.sectionResizeMode(i) ==
+                                team_admin.QHeaderView.ResizeMode.Interactive
+                                for i in range(window.service_table.columnCount())))
+            table_header.resizeSection(0, 210)
+            self.assertEqual(window.service_table.columnWidth(0), 210)
+            header_buttons = (window.service_refresh, window.service_package_update,
+                              window.service_stop, window.service_toggle,
+                              window.autostart_on, window.autostart_off,
+                              window.update_button)
+            self.assertTrue(all(button.size().width() == 90 and
+                                button.size().height() == 34
+                                for button in header_buttons))
         finally:
             if window is not None:
                 window.closing = True
