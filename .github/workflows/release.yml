@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端找不到服务时改为通过远端文件管理器浏览并选择目录，支持进入文件夹、返回主目录和新建文件夹。更新后会显示 1.1.21。"
+          $notes = "远端目录浏览器现在显示软链接目录、隐藏目录和文件；目标目录不存在时会自动回到上级目录展示现有内容，并增加根目录和刷新按钮。更新后会显示 1.1.22。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

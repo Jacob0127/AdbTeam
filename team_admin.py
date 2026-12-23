@@ -96,25 +96,62 @@ def resolve_remote_path(value, home):
     return posixpath.normpath(posixpath.join(home, value))
 
 
+def _remote_entry_is_directory(sftp, parent, entry):
+    mode = int(entry.st_mode or 0)
+    kind = stat.S_IFMT(mode)
+    if kind == stat.S_IFDIR:
+        return True
+    if kind not in (0, stat.S_IFLNK):
+        return False
+    try:
+        target = sftp.stat(posixpath.join(parent, entry.filename))
+        return stat.S_ISDIR(target.st_mode or 0)
+    except OSError:
+        return False
+
+
 def load_remote_directory(cfg, requested="~/adb-team"):
-    result = {"path": "", "home": "/", "directories": [], "error": ""}
+    result = {"path": "", "home": "/", "directories": [], "files": [],
+              "error": ""}
     ssh = None
     try:
         ssh = login(cfg)
         sftp = ssh.open_sftp()
         try:
             home = sftp.normalize(".")
-            path = resolve_remote_path(requested, home)
+            requested_path = resolve_remote_path(requested, home)
+            path = requested_path
+            fallback = []
+            while True:
+                try:
+                    entries = sftp.listdir_attr(path)
+                    break
+                except OSError as exc:
+                    parent = posixpath.dirname(path) or "/"
+                    if path == "/" or parent == path:
+                        result.update(path=path, home=home,
+                                      error="无法打开目录 %s：%s" % (path, exc))
+                        return result
+                    fallback.append(posixpath.basename(path) or path)
+                    path = parent
             result.update(path=path, home=home)
-            try:
-                entries = sftp.listdir_attr(path)
-            except OSError:
-                result["error"] = "当前目录不存在，可直接选择它；部署时会自动创建。"
-                return result
-            result["directories"] = sorted(
-                (entry.filename for entry in entries
-                 if stat.S_ISDIR(entry.st_mode or 0)
-                 and entry.filename not in (".", "..")), key=str.casefold)
+            directories = []
+            files = []
+            for entry in entries:
+                name = entry.filename
+                if name in (".", ".."):
+                    continue
+                if _remote_entry_is_directory(sftp, path, entry):
+                    directories.append(name)
+                else:
+                    files.append(name)
+            result["directories"] = sorted(directories, key=str.casefold)
+            result["files"] = sorted(files, key=str.casefold)
+            if fallback:
+                result["error"] = (
+                    "目录 %s 不存在或无法打开，已显示上级目录 %s；"
+                    "可进入其他文件夹或点击“新建文件夹”。" %
+                    (requested_path, path))
             return result
         finally:
             sftp.close()
@@ -359,7 +396,7 @@ class RemoteDirectoryDialog(QDialog):
         self.signals.loaded.connect(self.show_directory)
         self.signals.created.connect(self.folder_created)
         self.setWindowTitle("选择服务器部署目录")
-        self.resize(640, 480)
+        self.resize(720, 500)
         self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 22, 24, 18)
@@ -389,9 +426,13 @@ class RemoteDirectoryDialog(QDialog):
         footer = QHBoxLayout()
         self.up_button = button("上一级", self.go_up, "ghostSmall")
         self.home_button = button("主目录", self.go_home, "ghostSmall")
+        self.root_button = button("根目录", self.go_root, "ghostSmall")
+        self.refresh_button = button("刷新", self.refresh_current, "ghostSmall")
         self.new_button = button("新建文件夹", self.new_folder, "secondary")
         footer.addWidget(self.up_button)
         footer.addWidget(self.home_button)
+        footer.addWidget(self.root_button)
+        footer.addWidget(self.refresh_button)
         footer.addWidget(self.new_button)
         footer.addStretch()
         footer.addWidget(button("取消", self.reject, "ghostSmall"))
@@ -402,8 +443,9 @@ class RemoteDirectoryDialog(QDialog):
 
     def set_busy(self, busy, message=""):
         self.loading = busy
-        for widget in (self.up_button, self.home_button, self.new_button,
-                       self.choose_button, self.list):
+        for widget in (self.up_button, self.home_button, self.root_button,
+                       self.refresh_button, self.new_button, self.choose_button,
+                       self.list):
             widget.setEnabled(not busy)
         if message:
             self.status.setText(message)
@@ -422,21 +464,31 @@ class RemoteDirectoryDialog(QDialog):
         self.home = str(result.get("home") or "/")
         self.path_edit.setText(self.current_path)
         self.list.clear()
-        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        directory_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        file_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
         for name in result.get("directories") or []:
-            item = QListWidgetItem(icon, name)
+            item = QListWidgetItem(directory_icon, name)
             item.setData(Qt.ItemDataRole.UserRole,
                          posixpath.join(self.current_path, name))
             self.list.addItem(item)
+        for name in result.get("files") or []:
+            item = QListWidgetItem(file_icon, name)
+            item.setFlags(item.flags() & ~(Qt.ItemFlag.ItemIsEnabled |
+                                           Qt.ItemFlag.ItemIsSelectable))
+            self.list.addItem(item)
         self.up_button.setEnabled(bool(self.current_path) and self.current_path != "/")
         self.home_button.setEnabled(bool(self.home))
+        self.root_button.setEnabled(bool(self.current_path))
+        self.refresh_button.setEnabled(bool(self.current_path))
         self.new_button.setEnabled(bool(self.current_path))
         self.choose_button.setEnabled(bool(self.current_path))
         error = str(result.get("error") or "")
         if error:
             self.status.setText(error)
         else:
-            self.status.setText("共 %s 个文件夹；双击可进入。" % self.list.count())
+            self.status.setText("共 %s 个文件夹、%s 个文件；双击文件夹可进入。" %
+                                (len(result.get("directories") or []),
+                                 len(result.get("files") or [])))
 
     def enter_directory(self, item):
         path = item.data(Qt.ItemDataRole.UserRole)
@@ -450,6 +502,13 @@ class RemoteDirectoryDialog(QDialog):
     def go_home(self):
         if self.home:
             self.refresh(self.home)
+
+    def go_root(self):
+        self.refresh("/")
+
+    def refresh_current(self):
+        if self.current_path:
+            self.refresh(self.current_path)
 
     def new_folder(self):
         if not self.current_path or self.loading:

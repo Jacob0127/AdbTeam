@@ -1073,6 +1073,63 @@ class Validation(unittest.TestCase):
             dialog.deleteLater()
             app.processEvents()
 
+    def test_remote_directory_loader_follows_symlink_dirs_and_falls_back(self):
+        import errno
+        import stat as stat_module
+        from types import SimpleNamespace
+        import team_admin
+
+        home = "/home/dev"
+
+        def attr(name, mode):
+            return SimpleNamespace(filename=name, st_mode=mode)
+
+        class FakeSftp:
+            def normalize(self, path):
+                return home
+            def listdir_attr(self, path):
+                if path == home + "/adb-team":
+                    raise OSError(errno.ENOENT, "not found")
+                if path == home:
+                    return [
+                        attr("real-dir", stat_module.S_IFDIR | 0o755),
+                        attr("linked-dir", stat_module.S_IFLNK | 0o777),
+                        attr(".hidden-dir", stat_module.S_IFDIR | 0o755),
+                        attr("readme.txt", stat_module.S_IFREG | 0o644),
+                        attr("linked-file", stat_module.S_IFLNK | 0o777),
+                    ]
+                if path == "/":
+                    return [attr("home", stat_module.S_IFDIR | 0o755),
+                            attr("opt", stat_module.S_IFDIR | 0o755)]
+                raise OSError(errno.ENOENT, "not found")
+            def stat(self, path):
+                if path.endswith("linked-dir"):
+                    return SimpleNamespace(st_mode=stat_module.S_IFDIR | 0o755)
+                if path.endswith("linked-file"):
+                    return SimpleNamespace(st_mode=stat_module.S_IFREG | 0o644)
+                raise OSError(errno.ENOENT, "not found")
+            def close(self):
+                pass
+
+        class FakeSSH:
+            def open_sftp(self):
+                return FakeSftp()
+            def close(self):
+                pass
+
+        original_login = team_admin.login
+        try:
+            team_admin.login = lambda cfg: FakeSSH()
+            result = team_admin.load_remote_directory({}, "~/adb-team")
+            root = team_admin.load_remote_directory({}, "/")
+        finally:
+            team_admin.login = original_login
+        self.assertEqual(result["path"], home)
+        self.assertEqual(result["directories"], [".hidden-dir", "linked-dir", "real-dir"])
+        self.assertEqual(result["files"], ["linked-file", "readme.txt"])
+        self.assertIn("已显示上级目录", result["error"])
+        self.assertEqual(root["directories"], ["home", "opt"])
+
     def test_admin_edit_preserves_other_service_states(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
