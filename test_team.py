@@ -980,7 +980,7 @@ class Validation(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         original_path = team_admin.server_package_path
         original_validate = team_admin.validate_server_package
-        original_input = team_admin.QInputDialog.getText
+        original_directory_dialog = team_admin.RemoteDirectoryDialog
         window = None
         try:
             window = team_admin.MainWindow(offline=True)
@@ -1000,8 +1000,13 @@ class Validation(unittest.TestCase):
             window.update_server_package(0)
             self.assertEqual(calls[0], ("update", [0], package, None, False))
 
-            team_admin.QInputDialog.getText = lambda *args, **kwargs: (
-                "~/chosen-adb-team", True)
+            class FakeDirectoryDialog:
+                def __init__(self, cfg, initial, parent):
+                    self.selected_path = "~/chosen-adb-team"
+                def exec(self):
+                    from PyQt6.QtWidgets import QDialog
+                    return QDialog.DialogCode.Accepted
+            team_admin.RemoteDirectoryDialog = FakeDirectoryDialog
             window.prompt_deploy_server(0)
             self.assertEqual(window.cfg["servers"][0]["service_dir"],
                              "~/chosen-adb-team")
@@ -1019,12 +1024,54 @@ class Validation(unittest.TestCase):
         finally:
             team_admin.server_package_path = original_path
             team_admin.validate_server_package = original_validate
-            team_admin.QInputDialog.getText = original_input
+            team_admin.RemoteDirectoryDialog = original_directory_dialog
             if window is not None:
                 window.closing = True
                 window.hide()
                 window.deleteLater()
                 app.processEvents()
+
+    def test_remote_directory_dialog_browses_folders(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        self.assertEqual(team_admin.resolve_remote_path("~/adb-team", "/home/dev"),
+                         "/home/dev/adb-team")
+        self.assertEqual(team_admin.resolve_remote_path("projects/app", "/home/dev"),
+                         "/home/dev/projects/app")
+        calls = []
+        def loader(cfg, path):
+            calls.append(path)
+            if path == "~/adb-team":
+                return {"path": "/home/dev/adb-team", "home": "/home/dev",
+                        "directories": [], "error": "当前目录不存在"}
+            if path == "/home/dev":
+                return {"path": "/home/dev", "home": "/home/dev",
+                        "directories": ["adb-team", "projects"], "error": ""}
+            return {"path": "/home/dev/adb-team", "home": "/home/dev",
+                    "directories": [], "error": "当前目录不存在"}
+
+        dialog = team_admin.RemoteDirectoryDialog(
+            {}, "~/adb-team", loader=loader, creator=lambda cfg, path: "")
+        try:
+            QTest.qWait(30)
+            self.assertEqual(dialog.path_edit.text(), "/home/dev/adb-team")
+            self.assertTrue(dialog.choose_button.isEnabled())
+            dialog.home_button.click()
+            QTest.qWait(30)
+            self.assertEqual(dialog.path_edit.text(), "/home/dev")
+            self.assertEqual(dialog.list.count(), 2)
+            self.assertEqual(dialog.list.item(0).text(), "adb-team")
+            dialog.enter_directory(dialog.list.item(0))
+            QTest.qWait(30)
+            self.assertEqual(dialog.path_edit.text(), "/home/dev/adb-team")
+            dialog.choose_directory()
+            self.assertEqual(dialog.selected_path, "/home/dev/adb-team")
+        finally:
+            dialog.deleteLater()
+            app.processEvents()
 
     def test_admin_edit_preserves_other_service_states(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

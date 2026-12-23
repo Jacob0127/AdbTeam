@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端支持单台更新和选择目录部署服务；编辑服务器时不再重置其他行状态。更新后会显示 1.1.20。"
+          $notes = "管理端找不到服务时改为通过远端文件管理器浏览并选择目录，支持进入文件夹、返回主目录和新建文件夹。更新后会显示 1.1.21。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

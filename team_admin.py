@@ -8,6 +8,8 @@
 import sys
 import threading
 import time
+import posixpath
+import stat
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -16,7 +18,8 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QPlainTextEdit, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QListWidget, QListWidgetItem, QScrollArea, QTableWidget,
+    QTableWidgetItem, QStyle, QVBoxLayout, QWidget,
     QSystemTrayIcon,
 )
 
@@ -79,6 +82,65 @@ def save_admin_settings(settings, path=ADMIN_SETTINGS):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(normalize_admin_settings(settings),
                                ensure_ascii=False, indent=2), encoding="utf8")
+
+
+def resolve_remote_path(value, home):
+    home = posixpath.normpath(str(home or "/"))
+    value = str(value or "").strip()
+    if not value or value == "~":
+        return home
+    if value.startswith("~/"):
+        return posixpath.normpath(posixpath.join(home, value[2:]))
+    if value.startswith("/"):
+        return posixpath.normpath(value)
+    return posixpath.normpath(posixpath.join(home, value))
+
+
+def load_remote_directory(cfg, requested="~/adb-team"):
+    result = {"path": "", "home": "/", "directories": [], "error": ""}
+    ssh = None
+    try:
+        ssh = login(cfg)
+        sftp = ssh.open_sftp()
+        try:
+            home = sftp.normalize(".")
+            path = resolve_remote_path(requested, home)
+            result.update(path=path, home=home)
+            try:
+                entries = sftp.listdir_attr(path)
+            except OSError:
+                result["error"] = "当前目录不存在，可直接选择它；部署时会自动创建。"
+                return result
+            result["directories"] = sorted(
+                (entry.filename for entry in entries
+                 if stat.S_ISDIR(entry.st_mode or 0)
+                 and entry.filename not in (".", "..")), key=str.casefold)
+            return result
+        finally:
+            sftp.close()
+    except Exception as exc:
+        result["error"] = "无法读取服务器目录：%s" % exc
+        return result
+    finally:
+        if ssh is not None:
+            ssh.close()
+
+
+def make_remote_directory(cfg, path):
+    ssh = None
+    try:
+        ssh = login(cfg)
+        sftp = ssh.open_sftp()
+        try:
+            sftp.mkdir(str(path))
+        finally:
+            sftp.close()
+        return ""
+    except Exception as exc:
+        return "新建文件夹失败：%s" % exc
+    finally:
+        if ssh is not None:
+            ssh.close()
 
 
 def service_config(profile):
@@ -274,6 +336,150 @@ def button(text, slot, kind=""):
     btn.clicked.connect(slot)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     return btn
+
+
+class DirectorySignals(QObject):
+    loaded = pyqtSignal(dict)
+    created = pyqtSignal(str, str)
+
+
+class RemoteDirectoryDialog(QDialog):
+    """SFTP folder chooser for selecting a directory on the remote server."""
+    def __init__(self, cfg, initial="~/adb-team", parent=None,
+                 loader=None, creator=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.loader = loader or load_remote_directory
+        self.creator = creator or make_remote_directory
+        self.current_path = ""
+        self.home = "/"
+        self.loading = False
+        self.selected_path = ""
+        self.signals = DirectorySignals(self)
+        self.signals.loaded.connect(self.show_directory)
+        self.signals.created.connect(self.folder_created)
+        self.setWindowTitle("选择服务器部署目录")
+        self.resize(640, 480)
+        self.setStyleSheet(STYLE)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+        outer.addWidget(label("选择服务器目录", "dialogTitle"))
+        hint = label(
+            "管理端会通过 SSH 浏览该服务器上的文件夹。双击进入，选择完成后自动部署到当前目录。",
+            "dialogText")
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+        self.path_edit = QLineEdit()
+        self.path_edit.setReadOnly(True)
+        self.path_edit.setFont(QFont("Consolas", 10))
+        outer.addWidget(self.path_edit)
+        self.list = QListWidget()
+        self.list.setObjectName("serviceTable")
+        self.list.setStyleSheet(
+            "QListWidget{border:1px solid #dfe6ef;border-radius:10px;"
+            "background:#ffffff;padding:4px;outline:none;}"
+            "QListWidget::item{padding:7px 6px;border-radius:6px;}"
+            "QListWidget::item:selected{background:#eaf2ff;color:#2459b3;}")
+        self.list.itemDoubleClicked.connect(self.enter_directory)
+        outer.addWidget(self.list, 1)
+        self.status = label("", "dialogText")
+        self.status.setWordWrap(True)
+        outer.addWidget(self.status)
+        footer = QHBoxLayout()
+        self.up_button = button("上一级", self.go_up, "ghostSmall")
+        self.home_button = button("主目录", self.go_home, "ghostSmall")
+        self.new_button = button("新建文件夹", self.new_folder, "secondary")
+        footer.addWidget(self.up_button)
+        footer.addWidget(self.home_button)
+        footer.addWidget(self.new_button)
+        footer.addStretch()
+        footer.addWidget(button("取消", self.reject, "ghostSmall"))
+        self.choose_button = button("选择当前目录", self.choose_directory, "primary")
+        footer.addWidget(self.choose_button)
+        outer.addLayout(footer)
+        self.refresh(initial)
+
+    def set_busy(self, busy, message=""):
+        self.loading = busy
+        for widget in (self.up_button, self.home_button, self.new_button,
+                       self.choose_button, self.list):
+            widget.setEnabled(not busy)
+        if message:
+            self.status.setText(message)
+
+    def refresh(self, path):
+        if self.loading:
+            return
+        self.set_busy(True, "正在读取服务器目录…")
+        def run():
+            self.signals.loaded.emit(self.loader(self.cfg, path))
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_directory(self, result):
+        self.set_busy(False)
+        self.current_path = str(result.get("path") or "")
+        self.home = str(result.get("home") or "/")
+        self.path_edit.setText(self.current_path)
+        self.list.clear()
+        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        for name in result.get("directories") or []:
+            item = QListWidgetItem(icon, name)
+            item.setData(Qt.ItemDataRole.UserRole,
+                         posixpath.join(self.current_path, name))
+            self.list.addItem(item)
+        self.up_button.setEnabled(bool(self.current_path) and self.current_path != "/")
+        self.home_button.setEnabled(bool(self.home))
+        self.new_button.setEnabled(bool(self.current_path))
+        self.choose_button.setEnabled(bool(self.current_path))
+        error = str(result.get("error") or "")
+        if error:
+            self.status.setText(error)
+        else:
+            self.status.setText("共 %s 个文件夹；双击可进入。" % self.list.count())
+
+    def enter_directory(self, item):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path:
+            self.refresh(path)
+
+    def go_up(self):
+        if self.current_path and self.current_path != "/":
+            self.refresh(posixpath.dirname(self.current_path) or "/")
+
+    def go_home(self):
+        if self.home:
+            self.refresh(self.home)
+
+    def new_folder(self):
+        if not self.current_path or self.loading:
+            return
+        name, accepted = QInputDialog.getText(
+            self, "新建文件夹", "文件夹名称：", QLineEdit.EchoMode.Normal, "")
+        name = str(name or "").strip()
+        if not accepted or not name:
+            return
+        if "/" in name or "\\" in name or name in (".", "..") or len(name) > 128:
+            self.status.setText("文件夹名称无效。")
+            return
+        target = posixpath.join(self.current_path, name)
+        self.set_busy(True, "正在创建文件夹…")
+        def run():
+            self.signals.created.emit(target, self.creator(self.cfg, target))
+        threading.Thread(target=run, daemon=True).start()
+
+    def folder_created(self, path, error):
+        self.set_busy(False)
+        if error:
+            self.status.setText(error)
+        else:
+            self.refresh(path)
+
+    def choose_directory(self):
+        if not self.current_path or self.loading:
+            return
+        self.selected_path = self.current_path
+        self.accept()
 
 
 class MainWindow(QMainWindow):
@@ -922,16 +1128,13 @@ class MainWindow(QMainWindow):
             return
         profile = self.cfg["servers"][index]
         name = self.profile_text(profile)
-        path, accepted = QInputDialog.getText(
-            self, "部署服务端",
-            "在服务器“%s”上没有找到 ADB Team 服务。\n"
-            "请输入要部署到的远端目录（例如 ~/adb-team）：" % name,
-            QLineEdit.EchoMode.Normal, profile.get("service_dir") or "~/adb-team")
-        if not accepted:
+        dialog = RemoteDirectoryDialog(
+            service_config(profile), profile.get("service_dir") or "~/adb-team",
+            self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        path = str(path or "").strip()
-        if not path or len(path) > 1024 or any(ord(ch) < 32 for ch in path):
-            QMessageBox.warning(self, "部署服务端", "远端目录格式无效。")
+        path = str(dialog.selected_path or "").strip()
+        if not path:
             return
         profile["service_dir"] = path
         self.save()
