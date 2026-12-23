@@ -840,6 +840,7 @@ class Validation(unittest.TestCase):
         import team_link
 
         compile(team_link.REMOTE_UPDATE_PACKAGE, "<remote-update>", "exec")
+        compile(team_link.REMOTE_AUTOSTART, "<remote-autostart>", "exec")
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder) / "adb-team-server.zip"
             with zipfile.ZipFile(package, "w") as archive:
@@ -1073,6 +1074,64 @@ class Validation(unittest.TestCase):
             dialog.deleteLater()
             app.processEvents()
 
+    def test_admin_autostart_single_and_all_mapping(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        app = QApplication.instance() or QApplication([])
+        original_auto = team_admin.remote_autostart
+        original_snapshot = team_admin.service_snapshot
+        window = None
+        try:
+            profile = {"name": "server", "host": "127.0.0.1", "ssh_user": "u",
+                       "ssh_port": 22, "api_port": 8000}
+            actions = []
+            team_admin.remote_autostart = (
+                lambda cfg, action: actions.append(action) or {
+                    "enabled": action == "enable",
+                    "mode": "systemd" if action == "enable" else "disabled"})
+            team_admin.service_snapshot = lambda p: {
+                "state": "运行中", "detail": "ok", "pid": 1, "ports": 3,
+                "free": 3, "used": 0, "log": "", "leases": [],
+                "autostart": bool(actions and actions[-1] == "enable"),
+                "autostart_mode": "systemd" if actions and actions[-1] == "enable" else "disabled",
+                "autostart_detail": ""}
+            enabled = team_admin.service_command(profile, "autostart-enable")
+            disabled = team_admin.service_command(profile, "autostart-disable")
+            self.assertEqual(actions, ["enable", "disable"])
+            self.assertTrue(enabled["autostart"])
+            self.assertFalse(disabled["autostart"])
+            self.assertIn("开机自启动已开启", enabled["operation"])
+            self.assertIn("开机自启动已关闭", disabled["operation"])
+
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [profile, dict(profile, name="server2")]
+            window.confirm = lambda title, text: True
+            calls = []
+            window.run_service_action = (
+                lambda action, indexes, confirmed=False, package_path=None,
+                target_directory=None, start_if_stopped=False:
+                calls.append((action, list(indexes), confirmed)))
+            window.autostart_action(1, True)
+            window.autostart_action(0, False)
+            window.autostart_all(True)
+            window.autostart_all(False)
+            self.assertEqual(calls, [
+                ("autostart-enable", [1], False),
+                ("autostart-disable", [0], False),
+                ("autostart-enable", [0, 1], True),
+                ("autostart-disable", [0, 1], True),
+            ])
+        finally:
+            team_admin.remote_autostart = original_auto
+            team_admin.service_snapshot = original_snapshot
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_remote_directory_loader_follows_symlink_dirs_and_falls_back(self):
         import errno
         import stat as stat_module
@@ -1247,7 +1306,11 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_states[1]["state"], "运行中")
             self.assertFalse(window.service_running)
             self.assertEqual(window.service_metrics["running"].text(), "2")
-            cell = window.service_table.cellWidget(0, 8)
+            auto_cell = window.service_table.cellWidget(0, 8)
+            auto_button = auto_cell.findChild(team_admin.QPushButton)
+            self.assertEqual(auto_button.text(), "开启自启")
+            self.assertTrue(auto_button.isEnabled())
+            cell = window.service_table.cellWidget(0, 9)
             buttons = cell.findChildren(team_admin.QPushButton)
             self.assertEqual([item.text() for item in buttons], ["开启", "关闭", "更新"])
             self.assertFalse(buttons[0].isEnabled())
@@ -1257,7 +1320,7 @@ class Validation(unittest.TestCase):
             self.assertIn("双击 one 可查看最近服务日志",
                           window.service_table.item(0, 0).toolTip())
             self.assertEqual(buttons[0].width(), 64)
-            self.assertEqual(window.service_table.columnWidth(8), 216)
+            self.assertEqual(window.service_table.columnWidth(9), 216)
         finally:
             if window is not None:
                 window.closing = True

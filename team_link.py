@@ -288,6 +288,7 @@ import shutil
 import subprocess
 import sys
 import time
+import time
 import zipfile
 from pathlib import Path
 
@@ -423,6 +424,212 @@ def update_server_package(cfg, package_path, target_directory=None,
                         output=output, error=error)
     result.update(info)
     return result
+
+
+REMOTE_AUTOSTART = r'''
+import hashlib
+import json
+import os
+import pwd
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+action = os.environ["ADB_AUTOSTART_ACTION"]
+root = Path(os.environ["ADB_SERVICE_DIR"]).resolve()
+service = root / "team_service.py"
+python = sys.executable
+key = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+unit_name = "adb-team-" + key + ".service"
+unit_dir = Path.home() / ".config" / "systemd" / "user"
+unit_path = unit_dir / unit_name
+marker = "# ADB_TEAM_AUTOSTART:" + key
+user_name = os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+def run(command, data=None, timeout=25, env=None):
+    try:
+        return subprocess.run(command, input=data, cwd=str(root),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(command, 1, "", str(exc))
+
+def systemd_env():
+    env = os.environ.copy()
+    runtime = Path("/run/user/%s" % os.getuid())
+    if runtime.is_dir():
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+    return env
+
+def systemd_available():
+    if not shutil.which("systemctl"):
+        return False
+    result = run(["systemctl", "--user", "show-environment"],
+                 env=systemd_env(), timeout=10)
+    return result.returncode == 0
+
+def linger_enabled():
+    if not shutil.which("loginctl"):
+        return False
+    result = run(["loginctl", "show-user", user_name, "-p", "Linger", "--value"],
+                 timeout=10)
+    return result.returncode == 0 and result.stdout.strip().lower() == "yes"
+
+def ensure_linger():
+    if linger_enabled():
+        return True
+    if not shutil.which("loginctl"):
+        return False
+    result = run(["loginctl", "enable-linger", user_name], timeout=15)
+    return result.returncode == 0 or linger_enabled()
+
+def unit_value(value):
+    return '"%s"' % str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+def cron_listing():
+    cron = shutil.which("crontab")
+    if not cron:
+        return None, None
+    result = run([cron, "-l"], timeout=10)
+    if result.returncode == 0:
+        return cron, result.stdout
+    if result.returncode == 1 and "no crontab" in result.stderr.lower():
+        return cron, ""
+    if not result.stdout and not result.stderr:
+        return cron, ""
+    return None, None
+
+def cron_state():
+    cron, text = cron_listing()
+    return bool(cron and marker in text and "@reboot" in text)
+
+def remove_cron():
+    cron, text = cron_listing()
+    if not cron:
+        return True
+    lines = [line for line in text.splitlines() if marker not in line]
+    payload = "\n".join(lines)
+    if payload:
+        payload += "\n"
+    return run([cron, "-"], data=payload, timeout=10).returncode == 0
+
+def install_cron():
+    cron, text = cron_listing()
+    if not cron:
+        return False
+    lines = [line for line in text.splitlines() if marker not in line]
+    command = "@reboot cd %s && %s %s start >> %s 2>&1 %s" % (
+        shlex.quote(str(root)), shlex.quote(python), shlex.quote(str(service)),
+        shlex.quote(str(root / "server.log")), marker)
+    lines.append(command.replace("%", "\\%"))
+    return run([cron, "-"], data="\n".join(lines) + "\n", timeout=10).returncode == 0
+
+def status():
+    sd = False
+    if unit_path.is_file() and systemd_available():
+        result = run(["systemctl", "--user", "is-enabled", unit_name],
+                     env=systemd_env(), timeout=10)
+        sd = result.returncode == 0 and result.stdout.strip() == "enabled" and linger_enabled()
+    cron_on = cron_state()
+    return {"enabled": bool(sd or cron_on), "mode": "systemd" if sd else
+            ("cron" if cron_on else "disabled"), "unit": unit_name}
+
+try:
+    if action == "status":
+        info = status()
+    elif action == "enable":
+        enabled = False
+        mode = "disabled"
+        systemd_ready = False
+        if shutil.which("systemctl") and ensure_linger():
+            for unused in range(5):
+                if systemd_available():
+                    systemd_ready = True
+                    break
+                time.sleep(1)
+        if systemd_ready:
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            content = "\n".join([
+                "[Unit]", "Description=ADB Team server " + key,
+                "After=network-online.target", "Wants=network-online.target", "",
+                "[Service]", "Type=oneshot", "RemainAfterExit=yes",
+                "WorkingDirectory=" + unit_value(root),
+                "ExecStart=" + unit_value(python) + " " + unit_value(service) + " start",
+                "ExecStop=" + unit_value(python) + " " + unit_value(service) + " stop", "",
+                "[Install]", "WantedBy=default.target", ""])
+            unit_path.write_text(content, encoding="utf8")
+            reloaded = run(["systemctl", "--user", "daemon-reload"], env=systemd_env())
+            started = reloaded.returncode == 0 and run(
+                ["systemctl", "--user", "enable", "--now", unit_name],
+                env=systemd_env(), timeout=35).returncode == 0
+            if started:
+                remove_cron()
+                enabled, mode = True, "systemd"
+            else:
+                try:
+                    unit_path.unlink()
+                    run(["systemctl", "--user", "daemon-reload"], env=systemd_env())
+                except OSError:
+                    pass
+        if not enabled and install_cron():
+            run([python, str(service), "start"], timeout=25)
+            enabled, mode = True, "cron"
+        info = {"enabled": enabled, "mode": mode, "unit": unit_name}
+        if not enabled:
+            raise RuntimeError("服务器不支持 systemd 用户自启动或 crontab，开启失败")
+    elif action == "disable":
+        manager = systemd_available()
+        if manager:
+            run(["systemctl", "--user", "disable", unit_name], env=systemd_env(), timeout=20)
+        try:
+            unit_path.unlink()
+        except OSError:
+            pass
+        if manager:
+            run(["systemctl", "--user", "daemon-reload"], env=systemd_env())
+        remove_cron()
+        info = {"enabled": False, "mode": "disabled", "unit": unit_name}
+    else:
+        raise RuntimeError("未知自启动操作")
+    print(json.dumps(info, ensure_ascii=False))
+except Exception as exc:
+    print(json.dumps({"enabled": False, "mode": "error", "error": str(exc)},
+                     ensure_ascii=False))
+    sys.exit(1)
+'''
+
+
+def remote_autostart(cfg, action="status"):
+    if action not in ("status", "enable", "disable"):
+        raise ValueError("unsupported autostart action")
+    ssh = login(cfg)
+    try:
+        directory, error = resolve_service_directory_connection(
+            ssh, cfg.get("service_dir"))
+        if error:
+            if "未找到 team_service.py" in error:
+                raise ServiceNotFound(error)
+            raise TaskError(error, refresh=False)
+        command = "ADB_SERVICE_DIR=%s ADB_AUTOSTART_ACTION=%s python3 -c %s" % (
+            shlex.quote(directory), shlex.quote(action),
+            shlex.quote(REMOTE_AUTOSTART))
+        _, stdout, stderr = ssh.exec_command(command, timeout=75)
+        output = stdout.read(1024 * 1024).decode("utf8", "replace").strip()
+        error = stderr.read(1024 * 1024).decode("utf8", "replace").strip()
+        code = stdout.channel.recv_exit_status()
+    finally:
+        ssh.close()
+    try:
+        info = json.loads(output.splitlines()[-1])
+    except (ValueError, IndexError):
+        raise TaskError((error or output or "自启动状态无法解析").splitlines()[-1],
+                        refresh=True, output=output, error=error)
+    if code != 0:
+        raise TaskError(info.get("error") or error or output or "自启动操作失败",
+                        refresh=True, output=output, error=error)
+    return info
 
 
 def exact(sock, n):

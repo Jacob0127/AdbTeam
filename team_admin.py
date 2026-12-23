@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 from admin_auth import require_admin_login
 from team_link import (
     Link, NewHost, RequestError, ServiceNotFound, TaskError, login, remote_service,
-    service_status, update_server_package, validate_server_package,
+    remote_autostart, service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
@@ -192,7 +192,9 @@ def service_snapshot(profile):
     """Read one server's HTTP health status and process state over SSH."""
     cfg = service_config(profile)
     result = {"state": "离线", "detail": "服务未运行", "pid": "", "ports": 0,
-              "free": 0, "used": 0, "log": "", "leases": []}
+              "free": 0, "used": 0, "log": "", "leases": [],
+              "autostart": False, "autostart_mode": "disabled",
+              "autostart_detail": ""}
     try:
         ssh = login(cfg)
     except NewHost as exc:
@@ -223,6 +225,12 @@ def service_snapshot(profile):
                       leases=data.get("leases", []), pool=pool)
     elif process.get("pid"):
         result.update(state="异常", detail=http_error or "进程存在，但管理接口不可达")
+    try:
+        autostart = remote_autostart(cfg, "status")
+        result.update(autostart=bool(autostart.get("enabled")),
+                      autostart_mode=autostart.get("mode") or "disabled")
+    except Exception as exc:
+        result["autostart_detail"] = str(exc)
     return result
 
 
@@ -235,6 +243,9 @@ def service_command(profile, action, package_path=None, target_directory=None,
             result = update_server_package(
                 cfg, package_path, target_directory=target_directory,
                 start_if_stopped=start_if_stopped)
+        elif action in ("autostart-enable", "autostart-disable"):
+            result = remote_autostart(
+                cfg, "enable" if action == "autostart-enable" else "disable")
         else:
             result = remote_service(cfg, action)
     except NewHost as exc:
@@ -247,6 +258,10 @@ def service_command(profile, action, package_path=None, target_directory=None,
         snapshot["operation"] = (
             "服务端已更新至 %s；备份目录：%s" %
             (Path(package_path).name, result.get("backup", "")))
+    elif action == "autostart-enable":
+        snapshot["operation"] = "开机自启动已开启（%s）" % result.get("mode", "")
+    elif action == "autostart-disable":
+        snapshot["operation"] = "开机自启动已关闭"
     else:
         snapshot["operation"] = result.get("output") or "操作完成"
     return snapshot
@@ -671,11 +686,18 @@ class MainWindow(QMainWindow):
                                    "dangerSmall")
         self.service_toggle = button("全部开启", lambda: self.service_all(True),
                                      "primary")
+        self.autostart_on = button("全开自启", lambda: self.autostart_all(True),
+                                   "secondary")
+        self.autostart_on.setToolTip("为所有服务器开启开机自启动")
+        self.autostart_off = button("全关自启", lambda: self.autostart_all(False),
+                                    "dangerSmall")
+        self.autostart_off.setToolTip("关闭所有服务器的开机自启动")
         self.update_button = button("检查更新",
                                     lambda: self.check_updates(auto=False),
                                     "secondary")
         for control in (self.service_refresh, self.service_package_update,
-                        self.service_stop, self.service_toggle, self.update_button):
+                        self.service_stop, self.service_toggle, self.autostart_on,
+                        self.autostart_off, self.update_button):
             header.addWidget(control)
         body.addLayout(header)
 
@@ -706,10 +728,10 @@ class MainWindow(QMainWindow):
             self.service_metrics[key] = value
         body.addLayout(metrics)
 
-        self.service_table = QTableWidget(0, 9)
+        self.service_table = QTableWidget(0, 10)
         self.service_table.setObjectName("serviceTable")
         self.service_table.setHorizontalHeaderLabels(
-            ["服务器", "地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "操作"])
+            ["服务器", "地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "自启", "操作"])
         self.service_table.verticalHeader().hide()
         self.service_table.setShowGrid(False)
         self.service_table.setAlternatingRowColors(True)
@@ -718,8 +740,8 @@ class MainWindow(QMainWindow):
         self.service_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table_header = self.service_table.horizontalHeader()
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for index, width in ((0, 115), (1, 145), (2, 70), (3, 55), (4, 48),
-                             (5, 45), (6, 72), (8, 216)):
+        for index, width in ((0, 105), (1, 130), (2, 65), (3, 48), (4, 40),
+                             (5, 40), (6, 72), (8, 96), (9, 216)):
             table_header.setSectionResizeMode(index, QHeaderView.ResizeMode.Fixed)
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
@@ -793,6 +815,8 @@ class MainWindow(QMainWindow):
         self.service_stop.setEnabled(bool(count))
         self.service_refresh.setEnabled(bool(count))
         self.service_package_update.setEnabled(bool(count))
+        self.autostart_on.setEnabled(bool(count))
+        self.autostart_off.setEnabled(bool(count))
 
     @staticmethod
     def profile_text(profile):
@@ -1128,6 +1152,26 @@ class MainWindow(QMainWindow):
         self.run_service_action("start" if start else "stop", range(count),
                                 confirmed=True)
 
+    def autostart_all(self, enabled):
+        if self.service_running or not self.cfg.get("servers"):
+            return
+        action = "开启" if enabled else "关闭"
+        message = (
+            "将为所有服务器开启开机自启动；原本停止的服务会立即启动。\n\n继续？"
+            if enabled else
+            "将关闭所有服务器的开机自启动，当前正在运行的服务不会被停止。\n\n继续？")
+        if not self.confirm("全部%s开机自启动" % action, message):
+            return
+        self.run_service_action(
+            "autostart-enable" if enabled else "autostart-disable",
+            range(len(self.cfg["servers"])), confirmed=True)
+
+    def autostart_action(self, index, enabled):
+        if self.service_running or not 0 <= index < len(self.cfg.get("servers", [])):
+            return
+        self.run_service_action(
+            "autostart-enable" if enabled else "autostart-disable", [index])
+
     def prepared_server_package(self):
         package = server_package_path()
         if package is None:
@@ -1237,7 +1281,8 @@ class MainWindow(QMainWindow):
                   if action == "update" else
                   "正在检查 %s 台服务器…" % self.service_total)
         for control in (self.service_refresh, self.service_package_update,
-                        self.service_toggle, self.service_stop):
+                        self.service_toggle, self.service_stop,
+                        self.autostart_on, self.autostart_off):
             control.setEnabled(False)
 
         def run():
@@ -1310,7 +1355,8 @@ class MainWindow(QMainWindow):
     def service_finished(self, unused):
         self.service_running = False
         for control in (self.service_refresh, self.service_package_update,
-                        self.service_toggle, self.service_stop):
+                        self.service_toggle, self.service_stop,
+                        self.autostart_on, self.autostart_off):
             control.setEnabled(bool(self.cfg.get("servers")))
         errors = sum(self.service_states.get(i, {}).get("state") == "异常"
                      for i in self.job_indexes)
@@ -1344,6 +1390,8 @@ class MainWindow(QMainWindow):
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
             self.service_table.removeCellWidget(i, 6)
+            self.service_table.removeCellWidget(i, 8)
+            self.service_table.removeCellWidget(i, 9)
             status = state.get("state", "未检查")
             for key in ("pid", "ports", "free", "used"):
                 state.setdefault(key, "—")
@@ -1381,6 +1429,23 @@ class MainWindow(QMainWindow):
                 used_button.setToolTip("查看使用中的用户和设备详情")
                 used_layout.addWidget(used_button, 0, Qt.AlignmentFlag.AlignCenter)
                 self.service_table.setCellWidget(i, 6, used_cell)
+            auto_enabled = bool(state.get("autostart"))
+            auto_cell = QWidget()
+            auto_layout = QHBoxLayout(auto_cell)
+            auto_layout.setContentsMargins(2, 0, 2, 0)
+            auto_button = button(
+                "关闭自启" if auto_enabled else "开启自启",
+                lambda _, n=i, enable=not auto_enabled:
+                self.autostart_action(n, enable),
+                "dangerSmall" if auto_enabled else "secondary")
+            auto_button.setFixedSize(84, 26)
+            mode = state.get("autostart_mode") or "disabled"
+            auto_button.setToolTip(
+                "当前已开启（%s），点击关闭开机自启动" % mode if auto_enabled
+                else "点击开启开机自启动")
+            auto_button.setEnabled(not self.service_running)
+            auto_layout.addWidget(auto_button, 0, Qt.AlignmentFlag.AlignCenter)
+            self.service_table.setCellWidget(i, 8, auto_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
             row.setContentsMargins(4, 0, 4, 0)
@@ -1403,7 +1468,7 @@ class MainWindow(QMainWindow):
                 for control in (start, stop, update):
                     control.setFixedSize(64, 28)
                     row.addWidget(control)
-            self.service_table.setCellWidget(i, 8, cell)
+            self.service_table.setCellWidget(i, 9, cell)
         self.service_table.verticalHeader().setDefaultSectionSize(42)
 
     def show_service_detail(self, model_index):
@@ -1592,7 +1657,7 @@ def main():
         try:
             win.show()
             app.processEvents()
-            ready = (win.service_table.columnCount() == 9 and
+            ready = (win.service_table.columnCount() == 10 and
                      win.service_toggle.text() == "全部开启" and
                      "管理员专用" in win.windowTitle() and
                      len(win.service_metrics) == 5 and
