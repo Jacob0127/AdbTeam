@@ -1331,6 +1331,10 @@ class Validation(unittest.TestCase):
                                 team_admin.QHeaderView.ResizeMode.Interactive
                                 for i in range(window.service_table.columnCount())))
             self.assertIn("border-right:2px solid #aebdd2", team_admin.STYLE)
+            self.assertIn("gridline-color:transparent", team_admin.STYLE)
+            self.assertIsInstance(window.service_table,
+                                  team_admin.ServiceTableWidget)
+            self.assertFalse(window.service_table.showGrid())
             table_header.resizeSection(0, 210)
             self.assertEqual(window.service_table.columnWidth(0), 210)
             header_buttons = (window.service_refresh, window.service_package_update,

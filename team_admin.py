@@ -408,6 +408,24 @@ class DirectorySignals(QObject):
     created = pyqtSignal(str, str)
 
 
+class ServiceTableWidget(QTableWidget):
+    """服务状态表：在整张表绘制完成后叠加贯穿所有行的 2px 列分隔线。"""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        viewport = self.viewport()
+        painter = QPainter(viewport)
+        painter.setPen(QPen(QColor("#aebdd2"), 1))
+        height = viewport.height()
+        width = viewport.width()
+        for column in range(self.model().columnCount() - 1):
+            right = self.columnViewportPosition(column) + self.columnWidth(column) - 1
+            for x in (right - 1, right):
+                if 0 <= x < width:
+                    painter.drawLine(x, 0, x, height)
+        painter.end()
+
+
 class RemoteDirectoryDialog(QDialog):
     """SFTP folder chooser for selecting a directory on the remote server."""
     def __init__(self, cfg, initial="~/adb-team", parent=None,
@@ -742,7 +760,7 @@ class MainWindow(QMainWindow):
             self.service_metrics[key] = value
         body.addLayout(metrics)
 
-        self.service_table = QTableWidget(0, 9)
+        self.service_table = ServiceTableWidget(0, 9)
         self.service_table.setObjectName("serviceTable")
         self.service_table.setHorizontalHeaderLabels(
             ["IP地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "自启", "操作"])

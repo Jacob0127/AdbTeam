@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "管理端服务状态表每列之间增加清晰的 2px 分隔线与悬停高亮，让可拖动列边界更容易看到。更新后会显示 1.1.25。"
+          $notes = "管理端服务状态表为每一列绘制贯穿表头、选中行与按钮列的 2px 竖向分隔线，拖动调整列宽时列边界清晰可见。更新后会显示 1.1.26。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
