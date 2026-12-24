@@ -934,6 +934,70 @@ class Validation(unittest.TestCase):
                 window.deleteLater()
                 app.processEvents()
 
+    def test_client_select_all_and_tray_port_status(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from types import SimpleNamespace
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "上海测试机", "host": "192.168.5.226", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1"},
+                {"name": "深圳测试机", "host": "192.168.5.228", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2"},
+            ]
+            window.cfg["active"] = 0
+            window.refresh_profiles()
+            self.assertEqual(window.select_all_button.text(), "全选")
+            window.toggle_select_all_profiles()
+            self.assertTrue(all(box.isChecked() for box in window.server_checks))
+            self.assertEqual(window.select_all_button.text(), "取消全选")
+            window.toggle_select_all_profiles()
+            self.assertFalse(any(box.isChecked() for box in window.server_checks))
+            self.assertEqual(window.select_all_button.text(), "全选")
+
+            tips = []
+            window.tray = SimpleNamespace(setToolTip=lambda text: tips.append(text))
+            window.tray_server_menu = team_client.QMenu(window)
+            window.auth = True
+            window.worker = SimpleNamespace(stop=threading.Event())
+            window.connected_index = 0
+            window.connected_endpoint = window.profile_endpoint(window.cfg["servers"][0])
+            window.set_port(5030)
+            self.assertEqual(tips[-1],
+                             "ADB Team\n服务器：上海测试机 (192.168.5.226)\n端口：5030")
+            window.rebuild_tray_server_menu()
+            self.assertEqual(window.tray_server_menu.title(),
+                             "切换服务器（当前端口 5030）")
+            actions = window.tray_server_menu.actions()
+            self.assertEqual([action.text() for action in actions],
+                             ["上海测试机（端口 5030）", "深圳测试机"])
+            self.assertTrue(actions[0].isChecked())
+            self.assertFalse(actions[0].isEnabled())
+            self.assertTrue(actions[1].isEnabled())
+
+            window.set_port(0)
+            self.assertIn("状态：已登录，未分配端口", tips[-1])
+            window.auth = False
+            window.worker = None
+            window.update_tray_tooltip()
+            self.assertEqual(tips[-1], "ADB Team\n状态：未连接")
+            self.assertEqual(window.tray_server_menu.title(),
+                             "切换服务器（自动分配空闲端口）")
+        finally:
+            team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_tray_switch_connects_first_free_port(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from types import SimpleNamespace

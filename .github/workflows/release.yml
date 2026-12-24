@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "用户端界面同步升级为深色侧栏与浅色细线表格；管理端支持服务器列表一键全选/取消全选、新增服务器自动检查、自动比对远端服务版本并提示可更新；修复客户端已保存凭证仍重复弹窗以及登录失败后切换服务器不自动连接的问题。更新后会显示 1.1.28。"
+          $notes = "用户端服务器列表新增一键全选/取消全选；托盘图标悬浮提示和右键切换服务器菜单会显示当前连接的服务器与端口，不用打开主窗口即可查看。更新后会显示 1.1.29。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

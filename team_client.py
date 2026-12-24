@@ -377,6 +377,16 @@ QFrame#sidebar QPushButton#icon:hover {
     background:#23486f; border-color:#4d7ba8; color:#ffffff;
 }
 QFrame#sidebar QPushButton#icon:pressed { background:#1b3b5d; }
+QFrame#sidebar QPushButton#selectAll {
+    background:#17304d; border:1px solid #2a4a6c; border-radius:8px;
+    color:#d6e6f7; padding:0; font-size:12px; font-weight:600;
+}
+QFrame#sidebar QPushButton#selectAll:hover {
+    background:#23486f; border-color:#4d7ba8; color:#ffffff;
+}
+QFrame#sidebar QPushButton#selectAll[checkedAll="true"] {
+    background:#1f4e7f; border-color:#4d82b8; color:#ffffff;
+}
 QFrame#sidebar QPushButton#icon:disabled {
     background:#142a44; border-color:#213c58; color:#55718f;
 }
@@ -620,6 +630,11 @@ class MainWindow(QMainWindow):
         section = QHBoxLayout()
         section.addWidget(label("服务器", "sectionTitle"))
         section.addStretch()
+        self.select_all_button = button("全选", self.toggle_select_all_profiles,
+                                       "selectAll")
+        self.select_all_button.setFixedSize(64, 28)
+        self.select_all_button.setToolTip("一键勾选全部服务器；再次点击取消全部勾选")
+        section.addWidget(self.select_all_button)
         plus = button("+", self.new_profile, "icon")
         plus.setFixedSize(28, 28)
         plus.setToolTip("新增服务器连接")
@@ -875,6 +890,7 @@ class MainWindow(QMainWindow):
             check = QCheckBox()
             check.setToolTip("仅勾选，不会切换或连接服务器")
             check.setFixedWidth(16)
+            check.stateChanged.connect(lambda *_: self.update_select_all_button())
             layout.addWidget(check)
             self.server_checks.append(check)
 
@@ -896,6 +912,29 @@ class MainWindow(QMainWindow):
             "点击服务器行切换；复选框用于批量删除（共 %s 个）" % count
             if count else "暂无服务器，请点击右上角 + 新增连接")
         self.enter.setEnabled(bool(count))
+        self.update_select_all_button()
+
+    def update_select_all_button(self):
+        button = getattr(self, "select_all_button", None)
+        if button is None:
+            return
+        checks = getattr(self, "server_checks", [])
+        all_checked = bool(checks) and all(box.isChecked() for box in checks)
+        button.setEnabled(bool(checks))
+        button.setText("取消全选" if all_checked else "全选")
+        if bool(button.property("checkedAll")) != all_checked:
+            button.setProperty("checkedAll", all_checked)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def toggle_select_all_profiles(self):
+        checks = list(getattr(self, "server_checks", []))
+        if not checks:
+            return
+        target = not all(box.isChecked() for box in checks)
+        for box in checks:
+            box.setChecked(target)
+        self.update_select_all_button()
 
     def profile_dialog(self, profile=None, title="服务器连接"):
         profile = dict(profile or default_profile())
@@ -1110,13 +1149,63 @@ class MainWindow(QMainWindow):
         self.enter.setEnabled(bool(count))
         self.schedule_server_rows()
 
+    def tray_server_menu_title(self):
+        if self.auth and self.port > 0:
+            return "切换服务器（当前端口 %s）" % self.port
+        return "切换服务器（自动分配空闲端口）"
+
+    def tray_server_display(self):
+        profile = self.current_profile()
+        if not profile:
+            return ""
+        host = str(profile.get("host") or "")
+        name = str(profile.get("name") or "")
+        if name and host and name != host:
+            return "%s (%s)" % (name, host)
+        return host or name or "当前服务器"
+
+    def tray_tooltip_text(self):
+        lines = ["ADB Team"]
+        display = self.tray_server_display()
+        if self.auth:
+            if display:
+                lines.append("服务器：%s" % display)
+            if self.port > 0:
+                lines.append("端口：%s" % self.port)
+            elif self.port < 0:
+                lines.append("状态：正在恢复原端口…")
+            elif self.pending:
+                lines.append("状态：正在分配端口…")
+            else:
+                lines.append("状态：已登录，未分配端口")
+        elif self.worker:
+            if display:
+                lines.append("服务器：%s" % display)
+            lines.append("状态：正在连接…")
+        else:
+            lines.append("状态：未连接")
+        return "\n".join(lines)
+
+    def update_tray_tooltip(self):
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            try:
+                tray.setToolTip(self.tray_tooltip_text())
+            except RuntimeError:
+                pass
+        menu = getattr(self, "tray_server_menu", None)
+        if menu is not None:
+            try:
+                menu.setTitle(self.tray_server_menu_title())
+            except RuntimeError:
+                pass
+
     def setup_tray(self):
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
-            self.tray.setToolTip("ADB Team")
             menu = QMenu(self)
             menu.addAction("打开主窗口", self.show_window)
-            self.tray_server_menu = menu.addMenu("切换服务器（自动分配空闲端口）")
+            self.tray_server_menu = menu.addMenu(self.tray_server_menu_title())
             self.tray_server_menu.aboutToShow.connect(self.rebuild_tray_server_menu)
             menu.addAction("设置", self.settings)
             menu.addAction("检查更新", lambda: self.check_updates(auto=False))
@@ -1127,12 +1216,14 @@ class MainWindow(QMainWindow):
             self.tray.activated.connect(self.tray_activated)
             self.tray.messageClicked.connect(self.tray_message_clicked)
             self.tray.show()
+            self.update_tray_tooltip()
 
     def rebuild_tray_server_menu(self):
         menu = getattr(self, "tray_server_menu", None)
         if menu is None:
             return
         menu.clear()
+        menu.setTitle(self.tray_server_menu_title())
         servers = self.cfg.get("servers", [])
         if not servers:
             empty = menu.addAction("暂无服务器")
@@ -1141,8 +1232,13 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", -1))
         for index, profile in enumerate(servers):
             label = self.profile_text(profile)
-            if index == active and self.auth and self.port > 0:
-                label += "（正在使用）"
+            if index == active:
+                if self.auth and self.port > 0:
+                    label += "（端口 %s）" % self.port
+                elif self.auth:
+                    label += "（已登录，未分配端口）"
+                elif self.worker:
+                    label += "（正在连接…）"
             action = menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(index == active)
@@ -1598,6 +1694,7 @@ class MainWindow(QMainWindow):
         self.note("正在通过 SSH 连接服务器…")
         self.worker = Worker(cfg, self.bridge)
         self.worker.start()
+        self.update_tray_tooltip()
 
     def check_devices(self):
         if self.fetching:
@@ -1648,6 +1745,7 @@ class MainWindow(QMainWindow):
         self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
                              (pool["total"], pool["free"], pool["used"]))
         self.render()
+        self.update_tray_tooltip()
         if auto_connect:
             if pool.get("free"):
                 QTimer.singleShot(0, lambda: self.connect_port(None))
@@ -1717,6 +1815,7 @@ class MainWindow(QMainWindow):
             if command != "refresh":
                 self.pending = True
                 self.render()
+                self.update_tray_tooltip()
             self.worker.commands.put((command, port, expected))
 
     def connect_port(self, port, owner=None):
@@ -1735,6 +1834,7 @@ class MainWindow(QMainWindow):
         self.cmd.setText("adb -H 127.0.0.1 -P %s devices" % port if port > 0 else
                          "正在恢复原端口…" if port < 0 else "连接后显示服务器 ADB 命令")
         self.render()
+        self.update_tray_tooltip()
 
     def copy_cmd(self):
         QApplication.clipboard().setText(self.cmd.text())
