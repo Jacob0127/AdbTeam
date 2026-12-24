@@ -212,6 +212,132 @@ class Validation(unittest.TestCase):
                 },
             })
 
+    def test_update_prefers_gitee_and_falls_back_to_github(self):
+        import io
+        import json
+        import team_update
+
+        payload = b"gitee update"
+        gitee_manifest = {
+            "version": "2.0.0",
+            "notes": "gitee",
+            "assets": {
+                name: {
+                    "url": team_update.GITEE_ASSET_BASE + "/" + name,
+                    "sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                    "size": len(payload),
+                } for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe")
+            },
+        }
+        github_manifest = dict(gitee_manifest, version="3.0.0", notes="github")
+        gitee_manifest_text = json.dumps(gitee_manifest).encode()
+        github_manifest_text = json.dumps(github_manifest).encode()
+
+        class Response:
+            def __init__(self, body):
+                self.body = io.BytesIO(body)
+                self.headers = {"Content-Length": str(len(body))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.body.close()
+
+            def read(self, size=-1):
+                return self.body.read(size)
+
+        calls = []
+        def gitee_opener(request, timeout=0):
+            calls.append(request.full_url)
+            if request.full_url == team_update.GITEE_MANIFEST_URL:
+                return Response(gitee_manifest_text)
+            raise AssertionError("Gitee success should not call GitHub")
+
+        release = team_update.check_for_update("team", "1.0.0", gitee_opener)
+        self.assertEqual(release["version"], "2.0.0")
+        self.assertEqual(calls, [team_update.GITEE_MANIFEST_URL])
+
+        def fallback_opener(request, timeout=0):
+            calls.append(request.full_url)
+            if request.full_url == team_update.GITEE_MANIFEST_URL:
+                raise OSError("gitee unavailable")
+            if request.full_url == team_update.LATEST_RELEASE_URL:
+                return Response((
+                    "<meta data-tag=\"%s/releases/tag/v3.0.0\">" %
+                    team_update.REPOSITORY).encode())
+            return Response(github_manifest_text)
+
+        calls.clear()
+        release = team_update.check_for_update("team", "1.0.0", fallback_opener)
+        self.assertEqual(release["version"], "3.0.0")
+        self.assertEqual(calls[0], team_update.GITEE_MANIFEST_URL)
+        self.assertIn(team_update.LATEST_RELEASE_URL, calls)
+
+    def test_update_downloads_verified_gitee_archive(self):
+        import hashlib
+        import io
+        import zipfile
+        from pathlib import Path
+        import team_update
+
+        executable = b"executable inside gitee archive"
+        archive_bytes = io.BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("AdbForwardTeam.exe", executable)
+        archive_payload = archive_bytes.getvalue()
+        split = max(1, len(archive_payload) // 2)
+        part_payloads = [archive_payload[:split], archive_payload[split:]]
+        part_urls = [team_update.GITEE_ASSET_BASE + "/AdbForwardTeam.zip.part001",
+                     team_update.GITEE_ASSET_BASE + "/AdbForwardTeam.zip.part002"]
+        parts = [{"url": url, "sha256": hashlib.sha256(data).hexdigest(),
+                  "size": len(data)} for url, data in zip(part_urls, part_payloads)]
+        manifest = team_update.normalize_manifest({
+            "version": "2.0.0",
+            "assets": {
+                "AdbForwardTeam.exe": {
+                    "sha256": hashlib.sha256(executable).hexdigest(),
+                    "size": len(executable),
+                    "archive_member": "AdbForwardTeam.exe",
+                    "archive_sha256": hashlib.sha256(archive_payload).hexdigest(),
+                    "archive_size": len(archive_payload),
+                    "parts": parts,
+                },
+                "AdbForwardAdmin.exe": {
+                    "sha256": hashlib.sha256(executable).hexdigest(),
+                    "size": len(executable),
+                    "archive_member": "AdbForwardAdmin.exe",
+                    "archive_sha256": hashlib.sha256(archive_payload).hexdigest(),
+                    "archive_size": len(archive_payload),
+                    "parts": parts,
+                },
+            },
+        })
+
+        class Response:
+            def __init__(self, body):
+                self.body = io.BytesIO(body)
+                self.headers = {"Content-Length": str(len(body))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.body.close()
+
+            def read(self, size=-1):
+                return self.body.read(size)
+
+        def opener(request, timeout=0):
+            index = part_urls.index(request.full_url)
+            return Response(part_payloads[index])
+
+        path = team_update.download_update("team", manifest, opener)
+        try:
+            self.assertEqual(Path(path).read_bytes(), executable)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
     def test_admin_login_preferences_use_protected_password(self):
         import tempfile
         from pathlib import Path

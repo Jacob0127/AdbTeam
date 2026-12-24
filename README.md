@@ -153,7 +153,7 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 
 ## 自动更新
 
-两个 Windows 程序会从 GitHub Releases 检查新版本。用户确认后，程序会下载、验证 SHA-256、替换自身并重启。
+两个 Windows 程序优先从 Gitee 更新镜像检查新版本，镜像不可用时自动回退 GitHub Releases。用户确认后，程序会下载、验证 SHA-256、替换自身并重启。
 
 发布流程：
 
@@ -162,11 +162,17 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.31
-git push origin v1.1.31
+git tag v1.1.32
+git push origin v1.1.32
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。
+
+构建完成后，把同一版本同步到 Gitee 更新分支：
+
+```powershell
+python publish_gitee_assets.py --version 1.1.32 --dist dist
+```
 
 ## 开发与构建
 

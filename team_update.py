@@ -9,6 +9,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
@@ -18,6 +19,9 @@ from PyQt6.QtWidgets import (
 
 
 REPOSITORY = "Jacob0127/AdbTeam"
+GITEE_REPOSITORY = "jacob0127/AdbTeam"
+GITEE_ASSET_BASE = "https://gitee.com/%s/raw/release-assets" % GITEE_REPOSITORY
+GITEE_MANIFEST_URL = GITEE_ASSET_BASE + "/update.json"
 MANIFEST_URL = "https://github.com/%s/releases/latest/download/update.json" % REPOSITORY
 LATEST_RELEASE_URL = "https://github.com/%s/releases/latest" % REPOSITORY
 ASSET_NAMES = {
@@ -50,9 +54,15 @@ def is_newer(remote, current):
 
 def _trusted_asset_url(value):
     parsed = urllib.parse.urlsplit(str(value or ""))
-    return (parsed.scheme == "https" and parsed.hostname == "github.com" and
-            parsed.path.startswith("/%s/releases/download/" % REPOSITORY) and
-            not parsed.username and not parsed.password and not parsed.fragment)
+    if parsed.username or parsed.password or parsed.fragment:
+        return False
+    if parsed.scheme != "https":
+        return False
+    if (parsed.hostname == "github.com" and
+            parsed.path.startswith("/%s/releases/download/" % REPOSITORY)):
+        return True
+    return (parsed.hostname == "gitee.com" and
+            parsed.path.startswith("/%s/raw/release-assets/" % GITEE_REPOSITORY))
 
 
 def normalize_manifest(data):
@@ -74,10 +84,7 @@ def normalize_manifest(data):
         item = raw_assets.get(expected_name)
         if not isinstance(item, dict):
             raise UpdateError("更新清单缺少 %s" % expected_name)
-        url = str(item.get("url") or "").strip()
         digest = str(item.get("sha256") or "").strip().lower()
-        if not _trusted_asset_url(url):
-            raise UpdateError("更新文件地址不是受信任的 GitHub Release")
         if not HASH_PATTERN.fullmatch(digest):
             raise UpdateError("更新文件缺少有效的 SHA-256 校验值")
         try:
@@ -86,7 +93,52 @@ def normalize_manifest(data):
             raise UpdateError("更新文件大小无效")
         if not 0 < size <= MAX_ASSET_SIZE:
             raise UpdateError("更新文件大小超出限制")
-        assets[expected_name] = {"url": url, "sha256": digest, "size": size}
+        raw_parts = item.get("parts")
+        record = {"sha256": digest, "size": size}
+        if raw_parts is not None:
+            if not isinstance(raw_parts, list) or not raw_parts:
+                raise UpdateError("更新文件分片无效")
+            parts = []
+            for part in raw_parts:
+                if not isinstance(part, dict):
+                    raise UpdateError("更新文件分片无效")
+                url = str(part.get("url") or "").strip()
+                if not _trusted_asset_url(url):
+                    raise UpdateError("更新文件地址不是受信任的发布源")
+                part_digest = str(part.get("sha256") or "").strip().lower()
+                if not HASH_PATTERN.fullmatch(part_digest):
+                    raise UpdateError("更新文件分片缺少有效的 SHA-256 校验值")
+                try:
+                    part_size = int(part.get("size"))
+                except (TypeError, ValueError):
+                    raise UpdateError("更新文件分片大小无效")
+                if not 0 < part_size <= MAX_ASSET_SIZE:
+                    raise UpdateError("更新文件分片大小超出限制")
+                parts.append({"url": url, "sha256": part_digest, "size": part_size})
+            record["parts"] = parts
+            record["url"] = parts[0]["url"]
+        else:
+            url = str(item.get("url") or "").strip()
+            if not _trusted_asset_url(url):
+                raise UpdateError("更新文件地址不是受信任的发布源")
+            record["url"] = url
+        archive_member = str(item.get("archive_member") or "").strip()
+        if archive_member:
+            if archive_member != expected_name:
+                raise UpdateError("更新压缩包中的文件名无效")
+            archive_digest = str(item.get("archive_sha256") or "").strip().lower()
+            if not HASH_PATTERN.fullmatch(archive_digest):
+                raise UpdateError("更新压缩包缺少有效的 SHA-256 校验值")
+            try:
+                archive_size = int(item.get("archive_size"))
+            except (TypeError, ValueError):
+                raise UpdateError("更新压缩包大小无效")
+            if not 0 < archive_size <= MAX_ASSET_SIZE:
+                raise UpdateError("更新压缩包大小超出限制")
+            record.update(archive_member=archive_member,
+                          archive_sha256=archive_digest,
+                          archive_size=archive_size)
+        assets[expected_name] = record
     return {"version": version, "notes": notes or "包含稳定性与体验改进。",
             "assets": assets}
 
@@ -132,7 +184,11 @@ def latest_tag(url=LATEST_RELEASE_URL, opener=urllib.request.urlopen):
 def check_for_update(app, current_version, opener=urllib.request.urlopen):
     if app not in ASSET_NAMES:
         raise ValueError("unknown application")
-    release = None
+    try:
+        release = fetch_manifest(opener=opener, url=GITEE_MANIFEST_URL)
+        return release if is_newer(release["version"], current_version) else None
+    except UpdateError:
+        pass
     try:
         tag = latest_tag(opener=opener)
         url = "https://github.com/%s/releases/download/%s/update.json" % (
@@ -151,30 +207,90 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
     folder = Path(tempfile.mkdtemp(prefix="adb-team-update-"))
     destination = folder / ASSET_NAMES[app]
     part = destination.with_suffix(destination.suffix + ".part")
-    digest = hashlib.sha256()
-    received = 0
-    request = urllib.request.Request(
-        asset["url"], headers={"User-Agent": "AdbTeam-Updater"})
+    archive_path = part.with_suffix(part.suffix + ".zip")
     try:
-        with opener(request, timeout=60) as response, part.open("wb") as handle:
-            expected = int(response.headers.get("Content-Length") or 0)
-            if expected > MAX_ASSET_SIZE:
-                raise UpdateError("更新文件异常过大")
-            while True:
-                chunk = response.read(256 * 1024)
-                if not chunk:
-                    break
-                received += len(chunk)
-                if received > MAX_ASSET_SIZE:
+        archive_member = asset.get("archive_member")
+        if archive_member:
+            digest = hashlib.sha256()
+            received = 0
+            parts = asset.get("parts") or [{
+                "url": asset["url"], "sha256": asset["archive_sha256"],
+                "size": asset["archive_size"]}]
+            with archive_path.open("wb") as handle:
+                for part_info in parts:
+                    request = urllib.request.Request(
+                        part_info["url"], headers={"User-Agent": "AdbTeam-Updater"})
+                    part_digest = hashlib.sha256()
+                    part_received = 0
+                    with opener(request, timeout=60) as response:
+                        expected = int(response.headers.get("Content-Length") or 0)
+                        if expected > MAX_ASSET_SIZE:
+                            raise UpdateError("更新文件分片异常过大")
+                        while True:
+                            chunk = response.read(256 * 1024)
+                            if not chunk:
+                                break
+                            part_received += len(chunk)
+                            received += len(chunk)
+                            if part_received > part_info["size"] or received > MAX_ASSET_SIZE:
+                                raise UpdateError("更新文件分片异常过大")
+                            handle.write(chunk)
+                            digest.update(chunk)
+                            part_digest.update(chunk)
+                            if progress:
+                                progress(min(99, int(received * 100 / asset["archive_size"])))
+                    if part_received != part_info["size"]:
+                        raise UpdateError("更新文件分片大小校验失败")
+                    if part_digest.hexdigest() != part_info["sha256"]:
+                        raise UpdateError("更新文件分片 SHA-256 校验失败")
+            if received != asset["archive_size"]:
+                raise UpdateError("更新压缩包大小校验失败")
+            if digest.hexdigest() != asset["archive_sha256"]:
+                raise UpdateError("更新压缩包 SHA-256 校验失败")
+            with zipfile.ZipFile(archive_path) as archive:
+                member = archive.getinfo(archive_member)
+                if member.file_size != asset["size"]:
+                    raise UpdateError("更新程序大小校验失败")
+                inner_digest = hashlib.sha256()
+                inner_received = 0
+                with archive.open(member) as source, part.open("wb") as handle:
+                    while True:
+                        chunk = source.read(256 * 1024)
+                        if not chunk:
+                            break
+                        inner_received += len(chunk)
+                        if inner_received > MAX_ASSET_SIZE:
+                            raise UpdateError("更新文件异常过大")
+                        handle.write(chunk)
+                        inner_digest.update(chunk)
+                if inner_received != asset["size"]:
+                    raise UpdateError("更新程序大小校验失败")
+                if inner_digest.hexdigest() != asset["sha256"]:
+                    raise UpdateError("更新程序 SHA-256 校验失败")
+        else:
+            request = urllib.request.Request(
+                asset["url"], headers={"User-Agent": "AdbTeam-Updater"})
+            digest = hashlib.sha256()
+            received = 0
+            with opener(request, timeout=60) as response, part.open("wb") as handle:
+                expected = int(response.headers.get("Content-Length") or 0)
+                if expected > MAX_ASSET_SIZE:
                     raise UpdateError("更新文件异常过大")
-                handle.write(chunk)
-                digest.update(chunk)
-                if progress:
-                    progress(min(99, int(received * 100 / asset["size"])))
-        if received != asset["size"]:
-            raise UpdateError("更新文件大小校验失败")
-        if digest.hexdigest() != asset["sha256"]:
-            raise UpdateError("更新文件 SHA-256 校验失败")
+                while True:
+                    chunk = response.read(256 * 1024)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    if received > MAX_ASSET_SIZE:
+                        raise UpdateError("更新文件异常过大")
+                    handle.write(chunk)
+                    digest.update(chunk)
+                    if progress:
+                        progress(min(99, int(received * 100 / asset["size"])))
+            if received != asset["size"]:
+                raise UpdateError("更新文件大小校验失败")
+            if digest.hexdigest() != asset["sha256"]:
+                raise UpdateError("更新文件 SHA-256 校验失败")
         os.replace(part, destination)
         if progress:
             progress(100)
@@ -186,6 +302,7 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
     finally:
         try:
             part.unlink(missing_ok=True)
+            archive_path.unlink(missing_ok=True)
         except OSError:
             pass
 

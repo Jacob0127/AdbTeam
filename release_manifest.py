@@ -24,18 +24,36 @@ def asset_record(repository, tag, path):
     }
 
 
-def build_manifest(repository, tag, version, dist, notes=""):
+def asset_record_at(base_url, path):
+    path = Path(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "url": "%s/%s" % (str(base_url).rstrip("/"), quote(path.name, safe="")),
+        "sha256": digest.hexdigest(),
+        "size": path.stat().st_size,
+    }
+
+
+def build_manifest(repository, tag, version, dist, notes="", asset_base_url="",
+                   output=""):
     dist = Path(dist)
     missing = [name for name in ASSETS if not (dist / name).is_file()]
     if missing:
         raise SystemExit("缺少发布文件：%s" % ", ".join(missing))
+    assets = {
+        name: (asset_record_at(asset_base_url, dist / name) if asset_base_url else
+               asset_record(repository, tag, dist / name))
+        for name in ASSETS
+    }
     manifest = {
         "version": version,
         "notes": notes.strip(),
-        "assets": {name: asset_record(repository, tag, dist / name)
-                   for name in ASSETS},
+        "assets": assets,
     }
-    destination = dist / "update.json"
+    destination = Path(output) if output else dist / "update.json"
     destination.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                            encoding="utf-8")
     return destination
@@ -48,13 +66,15 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--notes", default=os.getenv("RELEASE_NOTES", ""))
+    parser.add_argument("--asset-base-url", default="")
+    parser.add_argument("--output", default="")
     args = parser.parse_args()
     if not args.repository or "/" not in args.repository:
         parser.error("--repository 必须是 owner/repository")
     if not args.tag:
         parser.error("--tag 不能为空")
     path = build_manifest(args.repository, args.tag, args.version,
-                          args.dist, args.notes)
+                          args.dist, args.notes, args.asset_base_url, args.output)
     print(path)
 
 
