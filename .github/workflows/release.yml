@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "统一管理端顶部按钮尺寸，加宽自启按钮文字；服务状态表移除服务器名称列，以 IP 地址展示，并支持自由拖动调整所有列宽。更新后会显示 1.1.24。"
+          $notes = "管理端服务状态表每列之间增加清晰的 2px 分隔线与悬停高亮，让可拖动列边界更容易看到。更新后会显示 1.1.25。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

@@ -350,8 +350,11 @@ QTableWidget {
 QTableWidget::item { border-bottom:1px solid #eef2f7; padding:2px; }
 QHeaderView::section {
     color:#718198; background:#f5f8fc; font-size:12px; font-weight:600;
-    border:none; border-bottom:1px solid #e8edf4; padding:9px 5px;
+    border:none; border-right:2px solid #aebdd2; border-bottom:1px solid #e8edf4;
+    padding:9px 5px;
 }
+QHeaderView::section:last { border-right:none; }
+QHeaderView::section:hover { background:#e8f0fc; }
 QTableWidget#serviceTable {
     border:1px solid #dfe6ef; border-radius:10px; background:#ffffff;
 }
@@ -753,6 +756,7 @@ class MainWindow(QMainWindow):
         table_header.setStretchLastSection(False)
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         table_header.setMinimumSectionSize(48)
+        table_header.setHighlightSections(True)
         for index, width in enumerate((145, 72, 52, 48, 48, 76, 220, 120, 216)):
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
