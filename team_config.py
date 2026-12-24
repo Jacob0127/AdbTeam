@@ -95,6 +95,7 @@ def default_options():
         "auto_connect": False,
         "device_notifications": True,
         "stop_when_empty": False,
+        "multi_server": False,
         "device_interval": DEFAULT_INTERVAL,
         "save_password": False,
         "close_action": "ask",

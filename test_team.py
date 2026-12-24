@@ -589,10 +589,14 @@ class Validation(unittest.TestCase):
             old_worker = window.worker
             window.select_profile(1, auto_connect=False)
             self.assertEqual(window.cfg["active"], 1)
-            self.assertFalse(old_worker.stop.is_set())
+            self.assertTrue(old_worker.stop.is_set())
 
             window.cfg["active"] = 0
             window.worker = None
+            idle_state = window.active_session()
+            idle_state.pending = False
+            idle_state.auth = False
+            idle_state.port = 0
             window.cfg["servers"].append({
                 "name": "third", "host": "127.0.0.4", "ssh_user": "four",
                 "ssh_port": 22, "api_port": 8000, "password": "p4",
@@ -934,6 +938,52 @@ class Validation(unittest.TestCase):
                 window.deleteLater()
                 app.processEvents()
 
+    def test_client_multi_server_setting_defaults_off_and_switch_disconnects(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from types import SimpleNamespace
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            window = team_client.MainWindow(offline=True)
+            self.assertFalse(window.options["multi_server"])
+            window.cfg["servers"] = [
+                {"name": "one", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1"},
+                {"name": "two", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2"},
+            ]
+            window.cfg["active"] = 0
+            window.refresh_profiles()
+            window.check_devices = lambda: None
+            ep_a = window.profile_endpoint(window.cfg["servers"][0])
+            ep_b = window.profile_endpoint(window.cfg["servers"][1])
+            state_a = window.get_session(ep_a, create=True)
+            state_a.worker = SimpleNamespace(stop=threading.Event())
+            state_a.auth = True
+            state_a.port = 5030
+            switched = []
+            window.start_login_for = lambda endpoint: switched.append(endpoint)
+            window.select_profile(1)
+            self.assertTrue(state_a.worker.stop.is_set())
+            self.assertEqual(switched, [])
+            window.on_session_done(ep_a)
+            QTest.qWait(20)
+            self.assertEqual(window.cfg["active"], 1)
+            self.assertEqual(switched, [ep_b])
+        finally:
+            team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_client_multi_server_sessions_stay_connected(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import queue
@@ -967,6 +1017,7 @@ class Validation(unittest.TestCase):
             team_client.protect_secret = lambda value: value
             team_client.unprotect_secret = lambda value: value
             window = team_client.MainWindow(offline=True)
+            window.options["multi_server"] = True
             window.cfg["servers"] = [
                 {"name": "上海", "host": "127.0.0.1", "ssh_user": "one",
                  "ssh_port": 22, "api_port": 8000, "password": "p1",

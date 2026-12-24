@@ -574,6 +574,7 @@ class MainWindow(QMainWindow):
         self.bridge.host.connect(self.on_session_host)
         self.bridge.done.connect(self.on_session_done)
         self.pending_login = False
+        self.pending_connect_endpoint = ""
         self.pending_update = None
         self.update_prompt_open = False
         self.update_check_manual = False
@@ -765,6 +766,44 @@ class MainWindow(QMainWindow):
             return None
         index = int(self.cfg.get("active", -1))
         return index if index >= 0 else None
+
+    def multi_server_enabled(self):
+        return bool(self.options.get("multi_server", False))
+
+    def schedule_single_connect(self, endpoint):
+        self.pending_connect_endpoint = endpoint
+        QTimer.singleShot(0, self.start_pending_single_connect)
+
+    def start_pending_single_connect(self):
+        target = self.pending_connect_endpoint
+        if not target:
+            return
+        if self.multi_server_enabled():
+            self.pending_connect_endpoint = ""
+            self.start_login_for(target)
+            return
+        blockers = [state for state in self.sessions.values()
+                    if state.endpoint != target and self.session_in_use(state)]
+        if blockers:
+            return
+        self.pending_connect_endpoint = ""
+        self.start_login_for(target)
+
+    def enforce_single_server_mode(self):
+        active = self.current_endpoint()
+        for endpoint, state in list(self.sessions.items()):
+            if endpoint == active:
+                continue
+            if state.worker is not None:
+                state.worker.stop.set()
+                state.pending = True
+            elif state.auth or state.port or state.pending:
+                state.auth = False
+                state.port = 0
+                state.pending = False
+                state.snapshot = {}
+        self.style_server_rows()
+        self.update_tray_tooltip()
 
     def build(self):
         root = QWidget()
@@ -1272,17 +1311,25 @@ class MainWindow(QMainWindow):
             if auto_connect and (state is None or state.worker is None):
                 state = self.get_session(endpoint, create=True)
                 state.auto_connect_after_switch = True
-                QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
+                if self.multi_server_enabled():
+                    QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
+                else:
+                    self.schedule_single_connect(endpoint)
             return
         self.cfg["active"] = index
         self.load_profile(profile)
         save_config(self.cfg, CONFIG)
         self.check_devices()
         self.apply_active_session()
+        if not self.multi_server_enabled():
+            self.enforce_single_server_mode()
         if auto_connect and (state is None or state.worker is None):
             state = self.get_session(endpoint, create=True)
             state.auto_connect_after_switch = True
-            QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
+            if self.multi_server_enabled():
+                QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
+            else:
+                self.schedule_single_connect(endpoint)
 
     def new_profile(self):
         had_servers = bool(self.cfg["servers"])
@@ -1617,7 +1664,7 @@ class MainWindow(QMainWindow):
     def settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("ADB Team 设置")
-        dialog.resize(500, 520)
+        dialog.resize(520, 540)
         dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
         outer.setContentsMargins(26, 22, 26, 20)
@@ -1639,7 +1686,11 @@ class MainWindow(QMainWindow):
         interval_row.addStretch()
         card_layout.addLayout(interval_row)
         checks = {}
-        for key, text in (("start_with_windows", "开机自动启动"), ("auto_connect", "启动时自动连接"), ("device_notifications", "设备插拔通知"), ("stop_when_empty", "无在线设备时停止转发")):
+        for key, text in (("start_with_windows", "开机自动启动"),
+                          ("auto_connect", "启动时自动连接"),
+                          ("multi_server", "允许多个服务器同时连接（关闭时切换会断开当前服务器）"),
+                          ("device_notifications", "设备插拔通知"),
+                          ("stop_when_empty", "无在线设备时停止转发")):
             box = QCheckBox(text)
             box.setChecked(bool(self.options.get(key)))
             checks[key] = box
@@ -1668,6 +1719,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             self.confirm("设置格式错误", "检查间隔必须是至少 5 秒的整数。")
             return
+        was_multi = self.multi_server_enabled()
         for key, box in checks.items():
             self.options[key] = box.isChecked()
         self.options["device_interval"] = new_interval
@@ -1677,6 +1729,10 @@ class MainWindow(QMainWindow):
             self.confirm("设置保存失败", "无法更新 Windows 开机自启设置。")
         save_config(self.cfg, CONFIG)
         self.timer.setInterval(new_interval * 1000)
+        if was_multi and not self.multi_server_enabled():
+            self.pending_connect_endpoint = ""
+            self.enforce_single_server_mode()
+            self.note("已关闭多服务器同时连接，其他服务器正在断开")
 
     def check_updates(self, auto=False):
         self.update_check_manual = not auto
@@ -1917,6 +1973,8 @@ class MainWindow(QMainWindow):
             self.apply_active_session()
         self.style_server_rows()
         self.update_tray_tooltip()
+        if self.pending_connect_endpoint:
+            QTimer.singleShot(0, self.start_pending_single_connect)
 
     def confirm(self, title, text):
         dialog = QDialog(self)
