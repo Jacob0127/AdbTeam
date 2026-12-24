@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "用户端设置新增“允许多个服务器同时连接”，默认关闭。关闭时切换服务器会先断开当前服务器并恢复原有单服务器行为；开启后才保留多个服务器会话并分别分配端口。更新后会显示 1.1.31。"
+          $notes = "用户端设置新增允许多个服务器同时连接的选项，默认关闭。关闭时切换服务器会先断开当前服务器并恢复原有单服务器行为；开启后才保留多个服务器会话并分别分配端口。更新后会显示 1.1.31。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
