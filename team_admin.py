@@ -9,7 +9,9 @@ import sys
 import threading
 import time
 import posixpath
+import re
 import stat
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -52,6 +54,53 @@ def server_package_path():
         if candidate.is_file():
             return candidate
     return None
+
+
+def normalize_release(value):
+    return str(value or "").strip().lstrip("vV")
+
+
+def latest_server_release():
+    """Return the release bundled in the local deployable server package."""
+    package = server_package_path()
+    if package is not None:
+        try:
+            with zipfile.ZipFile(package) as archive:
+                names = set(archive.namelist())
+                source = (archive.read("team_service.py").decode("utf8", "replace")
+                          if "team_service.py" in names else "")
+            match = re.search(r'^RELEASE\s*=\s*["\']([^"\']+)["\']',
+                              source, re.MULTILINE)
+            if match:
+                value = normalize_release(match.group(1))
+                if value:
+                    return value
+        except (OSError, KeyError, zipfile.BadZipFile, UnicodeError):
+            pass
+    return normalize_release(APP_VERSION)
+
+
+def service_needs_update(state, latest=None):
+    """Whether a checked remote service is older than the local package."""
+    if not isinstance(state, dict):
+        return False
+    latest = normalize_release(latest if latest is not None else latest_server_release())
+    release = normalize_release(state.get("release"))
+    if release:
+        return bool(latest) and release != latest
+    return state.get("state") in ("运行中", "离线", "需更新")
+
+
+def service_version_label(state, latest=None):
+    if not isinstance(state, dict) or not state:
+        return "—"
+    latest = normalize_release(latest if latest is not None else latest_server_release())
+    release = normalize_release(state.get("release"))
+    if release:
+        return "v%s · %s" % (release, "最新" if release == latest else "可更新")
+    if state.get("state") in ("运行中", "离线", "需更新"):
+        return "旧版 · 可更新" if latest else "版本未知"
+    return "—"
 
 
 class HostKeyConfirmation(Exception):
@@ -192,7 +241,7 @@ def service_snapshot(profile):
     """Read one server's HTTP health status and process state over SSH."""
     cfg = service_config(profile)
     result = {"state": "离线", "detail": "服务未运行", "pid": "", "ports": 0,
-              "free": 0, "used": 0, "log": "", "leases": [],
+              "free": 0, "used": 0, "log": "", "leases": [], "release": "",
               "autostart": False, "autostart_mode": "disabled",
               "autostart_detail": ""}
     try:
@@ -205,7 +254,8 @@ def service_snapshot(profile):
             return {"state": "需更新",
                     "detail": "服务端 team_service.py 不是当前版本",
                     "pid": remote.get("pid", ""), "ports": 0, "free": 0,
-                    "used": 0, "log": remote.get("log", "")}
+                    "used": 0, "log": remote.get("log", ""),
+                    "release": remote.get("release", "")}
         link = Link(ssh, cfg)
         try:
             data = link.status()
@@ -298,6 +348,7 @@ QLabel#serviceMetric[tone="running"] { color:#047857; }
 QLabel#serviceMetric[tone="stopped"] { color:#475569; }
 QLabel#serviceMetric[tone="error"] { color:#b91c1c; }
 QLabel#serviceMetric[tone="pending"] { color:#b45309; }
+QLabel#serviceMetric[tone="outdated"] { color:#c2410c; }
 QLabel#serviceMetric[tone="busy"] { color:#4338ca; }
 QLabel#serviceMetricLabel { font-size:11px; color:#7d8da2; }
 QLabel#serverDot { font-size:12px; color:#6a8db2; }
@@ -417,6 +468,7 @@ QFrame#metricAccent[tone="running"] { background:#10b981; }
 QFrame#metricAccent[tone="stopped"] { background:#94a3b8; }
 QFrame#metricAccent[tone="error"] { background:#ef4444; }
 QFrame#metricAccent[tone="pending"] { background:#f59e0b; }
+QFrame#metricAccent[tone="outdated"] { background:#f97316; }
 QFrame#metricAccent[tone="busy"] { background:#6366f1; }
 QFrame#noteBar { background:#eef4ff; border:1px solid #dbe6fa; border-radius:11px; }
 QToolTip {
@@ -436,6 +488,16 @@ QFrame#sidebar QPushButton#icon:hover {
     background:#23486f; border-color:#4d7ba8; color:#ffffff;
 }
 QFrame#sidebar QPushButton#icon:pressed { background:#1b3b5d; }
+QFrame#sidebar QPushButton#selectAll {
+    background:#17304d; border:1px solid #2a4a6c; border-radius:8px;
+    color:#d6e6f7; padding:0; font-size:12px; font-weight:600;
+}
+QFrame#sidebar QPushButton#selectAll:hover {
+    background:#23486f; border-color:#4d7ba8; color:#ffffff;
+}
+QFrame#sidebar QPushButton#selectAll[checkedAll="true"] {
+    background:#1f4e7f; border-color:#4d82b8; color:#ffffff;
+}
 QFrame#sidebar QPushButton#secondary {
     background:#1b3b5e; border:1px solid #315b88; color:#e5f1ff;
     font-weight:600; border-radius:9px; padding:9px 12px;
@@ -513,7 +575,7 @@ class ServiceTableWidget(QTableWidget):
 
 
 class ServiceItemDelegate(QStyledItemDelegate):
-    """把服务状态绘制成带圆点的彩色胶囊标签。"""
+    """把服务状态与服务版本绘制成带圆点的彩色胶囊标签。"""
 
     STATUS_STYLES = {
         "运行中": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
@@ -525,18 +587,26 @@ class ServiceItemDelegate(QStyledItemDelegate):
     }
 
     def paint(self, painter, option, index):
-        if index.column() != 1:
+        column = index.column()
+        if column not in (1, 2):
             super().paint(painter, option, index)
             return
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        status = str(opt.text or "—")
+        text = str(opt.text or "—")
         opt.text = ""
         widget = opt.widget
         style = widget.style() if widget is not None else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
-        background, border, foreground = self.STATUS_STYLES.get(
-            status, ("#f1f4f8", "#dce4ee", "#64748b"))
+        if column == 1:
+            background, border, foreground = self.STATUS_STYLES.get(
+                text, ("#f1f4f8", "#dce4ee", "#64748b"))
+        elif "最新" in text:
+            background, border, foreground = ("#e7f7ef", "#b8e4d1", "#0b7a57")
+        elif "可更新" in text:
+            background, border, foreground = ("#fff4e3", "#f0d3a3", "#a15c07")
+        else:
+            background, border, foreground = ("#f1f4f8", "#dce4ee", "#64748b")
         font = QFont(opt.font)
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
@@ -544,7 +614,7 @@ class ServiceItemDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        text_width = metrics.horizontalAdvance(status)
+        text_width = metrics.horizontalAdvance(text)
         dot = 6.0
         gap = 5.0
         available = max(44.0, option.rect.width() - 8.0)
@@ -567,7 +637,7 @@ class ServiceItemDelegate(QStyledItemDelegate):
         painter.setPen(QColor(foreground))
         painter.drawText(text_rect,
                          int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                         status)
+                         text)
         painter.restore()
 
 
@@ -756,6 +826,7 @@ class MainWindow(QMainWindow):
         self.job_results = {}
         self.job_indexes = []
         self.service_running = False
+        self.pending_check_indexes = []
         self.service_completed = 0
         self.service_total = 0
         self.pending_update = None
@@ -812,6 +883,11 @@ class MainWindow(QMainWindow):
         section = QHBoxLayout()
         section.addWidget(label("服务器", "sectionTitle"))
         section.addStretch()
+        self.select_all_button = button("全选", self.toggle_select_all_profiles,
+                                       "selectAll")
+        self.select_all_button.setFixedSize(64, 28)
+        self.select_all_button.setToolTip("一键勾选全部服务器；再次点击取消全部勾选")
+        section.addWidget(self.select_all_button)
         plus = button("+", self.add_profile, "icon")
         plus.setFixedSize(28, 28)
         plus.setToolTip("新增服务器")
@@ -912,14 +988,14 @@ class MainWindow(QMainWindow):
         body.addWidget(action_bar)
 
         metrics = QHBoxLayout()
-        metrics.setSpacing(10)
+        metrics.setSpacing(8)
 
         def metric_card(key, title):
             box = QFrame()
             box.setObjectName("metricBox")
             row = QHBoxLayout(box)
-            row.setContentsMargins(14, 10, 14, 10)
-            row.setSpacing(11)
+            row.setContentsMargins(12, 10, 12, 10)
+            row.setSpacing(9)
             accent = QFrame()
             accent.setObjectName("metricAccent")
             accent.setProperty("tone", key)
@@ -939,17 +1015,18 @@ class MainWindow(QMainWindow):
         metrics.addWidget(total, 1)
         self.service_metrics = {}
         for key, title in (("running", "运行中"), ("stopped", "已停止"),
-                           ("error", "异常"), ("pending", "待确认指纹"),
-                           ("busy", "操作进度")):
+                           ("outdated", "可更新"), ("error", "异常"),
+                           ("pending", "待确认指纹"), ("busy", "操作进度")):
             box, value = metric_card(key, title)
             metrics.addWidget(box, 1)
             self.service_metrics[key] = value
         body.addLayout(metrics)
 
-        self.service_table = ServiceTableWidget(0, 9)
+        self.service_table = ServiceTableWidget(0, 10)
         self.service_table.setObjectName("serviceTable")
         self.service_table.setHorizontalHeaderLabels(
-            ["IP地址", "状态", "PID", "端口", "空闲", "使用中", "说明", "自启", "操作"])
+            ["IP地址", "状态", "服务版本", "PID", "端口", "空闲", "使用中",
+             "说明", "自启", "操作"])
         self.service_table.verticalHeader().hide()
         self.service_table.setMouseTracking(True)
         self.service_table.setShowGrid(False)
@@ -963,7 +1040,7 @@ class MainWindow(QMainWindow):
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         table_header.setMinimumSectionSize(48)
         table_header.setHighlightSections(True)
-        for index, width in enumerate((160, 84, 62, 54, 54, 76, 232, 116, 216)):
+        for index, width in enumerate((140, 76, 126, 52, 48, 48, 72, 136, 108, 216)):
             self.service_table.setColumnWidth(index, width)
         self.service_table.doubleClicked.connect(self.show_service_detail)
         body.addWidget(self.service_table, 1)
@@ -1013,6 +1090,7 @@ class MainWindow(QMainWindow):
             check = QCheckBox()
             check.setToolTip("仅勾选，用于批量删除")
             check.setFixedWidth(16)
+            check.stateChanged.connect(lambda *_: self.update_select_all_button())
             layout.addWidget(check)
             self.server_checks.append(check)
 
@@ -1036,6 +1114,29 @@ class MainWindow(QMainWindow):
         self.service_package_update.setEnabled(bool(count))
         self.autostart_on.setEnabled(bool(count))
         self.autostart_off.setEnabled(bool(count))
+        self.update_select_all_button()
+
+    def update_select_all_button(self):
+        button = getattr(self, "select_all_button", None)
+        if button is None:
+            return
+        checks = getattr(self, "server_checks", [])
+        all_checked = bool(checks) and all(box.isChecked() for box in checks)
+        button.setEnabled(bool(checks))
+        button.setText("取消全选" if all_checked else "全选")
+        if bool(button.property("checkedAll")) != all_checked:
+            button.setProperty("checkedAll", all_checked)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def toggle_select_all_profiles(self):
+        checks = list(getattr(self, "server_checks", []))
+        if not checks:
+            return
+        target = not all(box.isChecked() for box in checks)
+        for box in checks:
+            box.setChecked(target)
+        self.update_select_all_button()
 
     @staticmethod
     def profile_text(profile):
@@ -1126,9 +1227,13 @@ class MainWindow(QMainWindow):
         if data is None:
             return
         self.cfg["servers"].append(data)
+        new_index = len(self.cfg["servers"]) - 1
         self.save()
-        self.invalidate_service_states()
+        self.service_states.pop(new_index, None)
         self.refresh_profiles()
+        self.render_service_table()
+        self.render_service_metrics()
+        self.queue_service_check([new_index])
 
     def edit_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -1198,7 +1303,7 @@ class MainWindow(QMainWindow):
             return "%s:%s" % (profile.get("host"), profile.get("ssh_port", 22))
 
         existing = {address(item) for item in self.cfg["servers"]}
-        added = 0
+        new_indexes = []
         for item in incoming:
             if address(item) in existing:
                 continue
@@ -1206,16 +1311,20 @@ class MainWindow(QMainWindow):
             data["fingerprint"] = client_cfg.get("keys", {}).get(address(item), "")
             data.pop("adb", None)
             self.cfg["servers"].append(data)
+            new_indexes.append(len(self.cfg["servers"]) - 1)
             existing.add(address(item))
-            added += 1
-        if added:
+        added = len(new_indexes)
+        if new_indexes:
             self.save()
-            self.invalidate_service_states()
             self.refresh_profiles()
+            self.render_service_table()
+            self.render_service_metrics()
         QMessageBox.information(
             self, "导入服务器",
             "已导入 %s 台，跳过 %s 台重复。\n管理端不会修改客户端配置。" %
             (added, len(incoming) - added))
+        if new_indexes:
+            self.queue_service_check(new_indexes)
 
     def save(self):
         if self.offline:
@@ -1349,6 +1458,26 @@ class MainWindow(QMainWindow):
         return dialog.exec() == 1
 
     # ---------------------------------------------------------------- 服务管理
+
+    def queue_service_check(self, indexes):
+        """Schedule automatic checks for newly added servers without resetting others."""
+        valid = [index for index in indexes
+                 if 0 <= index < len(self.cfg.get("servers", []))]
+        for index in valid:
+            if index not in self.pending_check_indexes:
+                self.pending_check_indexes.append(index)
+        if not self.service_running:
+            self.run_pending_checks()
+
+    def run_pending_checks(self):
+        if self.service_running or not self.pending_check_indexes:
+            return
+        count = len(self.cfg.get("servers", []))
+        indexes = [index for index in self.pending_check_indexes
+                   if 0 <= index < count]
+        self.pending_check_indexes = []
+        if indexes:
+            self.run_service_action(None, indexes)
 
     def refresh_services(self):
         self.run_service_action(None, range(len(self.cfg.get("servers", []))))
@@ -1584,14 +1713,18 @@ class MainWindow(QMainWindow):
                   (done, self.service_total, errors))
         self.render_service_table()
         self.render_service_metrics()
+        if self.pending_check_indexes:
+            QTimer.singleShot(0, self.run_pending_checks)
 
     def render_service_metrics(self):
         if not hasattr(self, "service_metrics"):
             return
         states = list(self.service_states.values())
+        latest = latest_server_release()
         values = {
             "running": sum(item.get("state") == "运行中" for item in states),
             "stopped": sum(item.get("state") == "离线" for item in states),
+            "outdated": sum(service_needs_update(item, latest) for item in states),
             "error": sum(item.get("state") == "异常" for item in states),
             "pending": sum(item.get("state") == "待确认" for item in states),
             "busy": ("%s/%s" % (self.service_completed, self.service_total)
@@ -1607,11 +1740,12 @@ class MainWindow(QMainWindow):
         mono_font = QFont("Consolas")
         mono_font.setStyleHint(QFont.StyleHint.Monospace)
         mono_font.setPointSize(10)
+        latest = latest_server_release()
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
-            self.service_table.removeCellWidget(i, 5)
-            self.service_table.removeCellWidget(i, 7)
+            self.service_table.removeCellWidget(i, 6)
             self.service_table.removeCellWidget(i, 8)
+            self.service_table.removeCellWidget(i, 9)
             status = state.get("state", "未检查")
             for key in ("pid", "ports", "free", "used"):
                 state.setdefault(key, "—")
@@ -1619,28 +1753,43 @@ class MainWindow(QMainWindow):
                 used_count = int(state.get("used") or 0)
             except (TypeError, ValueError):
                 used_count = 0
-            values = [profile.get("host") or "—", status, state["pid"],
-                      state["ports"], state["free"],
+            version_text = service_version_label(state, latest)
+            release = normalize_release(state.get("release"))
+            if release:
+                version_tip = (
+                    "远端服务版本 v%s，已是本地最新服务包版本" % release
+                    if release == latest else
+                    "远端服务版本 v%s，本地最新为 v%s；建议点击“更新”升级" %
+                    (release, latest))
+            elif status in ("运行中", "离线", "需更新"):
+                version_tip = ("远端服务未上报发布版本，说明版本较旧，可更新；本地最新为 v%s"
+                               % latest)
+            else:
+                version_tip = "检查后显示服务版本"
+            values = [profile.get("host") or "—", status, version_text,
+                      state["pid"], state["ports"], state["free"],
                       "" if used_count > 0 else state["used"],
                       state.get("detail", "等待检查")]
             for j, value in enumerate(values):
-                if j == 5 and used_count > 0:
+                if j == 6 and used_count > 0:
                     item = QTableWidgetItem("")
                 else:
                     item = QTableWidgetItem(
                         str(value if value not in (None, "") else "—"))
-                if j in (0, 6):
+                if j in (0, 7):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
                 else:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if j in (0, 2, 3, 4):
+                if j in (0, 3, 4, 5):
                     font = QFont(mono_font)
                     if j == 0:
                         font.setBold(True)
                     item.setFont(font)
                 if j == 0:
                     item.setToolTip("双击服务器 %s 可查看最近服务日志" % values[0])
+                elif j == 2:
+                    item.setToolTip(version_tip)
                 elif value not in (None, ""):
                     item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
@@ -1654,7 +1803,7 @@ class MainWindow(QMainWindow):
                 used_button.setFixedSize(56, 26)
                 used_button.setToolTip("查看使用中的用户和设备详情")
                 used_layout.addWidget(used_button, 0, Qt.AlignmentFlag.AlignCenter)
-                self.service_table.setCellWidget(i, 5, used_cell)
+                self.service_table.setCellWidget(i, 6, used_cell)
             auto_enabled = bool(state.get("autostart"))
             auto_cell = QWidget()
             auto_layout = QHBoxLayout(auto_cell)
@@ -1671,7 +1820,7 @@ class MainWindow(QMainWindow):
                 else "点击开启开机自启动")
             auto_button.setEnabled(not self.service_running)
             auto_layout.addWidget(auto_button, 0, Qt.AlignmentFlag.AlignCenter)
-            self.service_table.setCellWidget(i, 7, auto_cell)
+            self.service_table.setCellWidget(i, 8, auto_cell)
             cell = QWidget()
             row = QHBoxLayout(cell)
             row.setContentsMargins(4, 0, 4, 0)
@@ -1694,7 +1843,7 @@ class MainWindow(QMainWindow):
                 for control in (start, stop, update):
                     control.setFixedSize(64, 28)
                     row.addWidget(control)
-            self.service_table.setCellWidget(i, 8, cell)
+            self.service_table.setCellWidget(i, 9, cell)
         self.service_table.verticalHeader().setDefaultSectionSize(46)
 
     def show_service_detail(self, model_index):
@@ -1708,8 +1857,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(24, 22, 24, 18)
         layout.addWidget(label(self.profile_text(profile), "dialogTitle"))
-        layout.addWidget(label("状态：%s  ·  PID：%s" % (
-            state.get("state", "未检查"), state.get("pid") or "—"), "dialogText"))
+        layout.addWidget(label("状态：%s  ·  服务版本：%s  ·  PID：%s" % (
+            state.get("state", "未检查"),
+            service_version_label(state, latest_server_release()),
+            state.get("pid") or "—"), "dialogText"))
         text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setMinimumHeight(220)
@@ -1883,10 +2034,11 @@ def main():
         try:
             win.show()
             app.processEvents()
-            ready = (win.service_table.columnCount() == 9 and
+            ready = (win.service_table.columnCount() == 10 and
                      win.service_toggle.text() == "全部开启" and
                      "管理员专用" in win.windowTitle() and
-                     len(win.service_metrics) == 5 and
+                     "outdated" in win.service_metrics and
+                     hasattr(win, "select_all_button") and
                      hasattr(win, "accept_host_key") and
                      hasattr(win, "import_client_profiles"))
             return 0 if ready else 1

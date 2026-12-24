@@ -11,12 +11,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import paramiko
-from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QObject, QLockFile, QTimer, QRectF, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon, QTabWidget,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from team_link import Link, NewHost, RequestError, TaskError, devices, login
@@ -205,307 +206,195 @@ class Worker(threading.Thread):
 
 
 STYLE = """
-QWidget {
-    font:13px 'Microsoft YaHei UI';
-    color:#29364d;
-}
-QMainWindow, QWidget#root {
-    background:#eef2f7;
-}
-QWidget#shell {
-    background:#f2f5f9;
-}
-QFrame#sidebar {
-    background:#ffffff;
-    border-right:1px solid #dfe5ed;
-}
-QWidget#content {
-    background:#f2f5f9;
-}
-QFrame#board {
-    background:#ffffff;
-    border:1px solid #dfe6ef;
-    border-radius:12px;
-}
-QFrame#deviceStrip {
-    background:#ffffff;
-    border:1px solid #e0e7f0;
-    border-radius:10px;
-}
-QFrame#statusPill {
-    background:#ffffff;
-    border:1px solid #dfe6ef;
-    border-radius:15px;
-}
-QFrame#commandBar {
-    background:#ffffff;
-    border:1px solid #dfe6ef;
-    border-radius:10px;
-}
-QLabel#pageTitle {font-size:24px;font-weight:700;color:#1c2d48;}
-QLabel#pageSubtitle {font-size:12px;color:#7b899d;}
-QLabel#sectionTitle {font-size:13px;font-weight:700;color:#40516b;}
-QLabel#boardTitle {font-size:16px;font-weight:700;color:#263958;}
-QLabel#boardInfo {font-size:12px;color:#7b899d;}
-QLabel#stripTitle {font-size:12px;font-weight:700;color:#4c5e77;}
-QLabel#stripText {font-size:12px;color:#718198;}
-QLabel#stateText {font-size:12px;color:#53657d;}
-QLabel#stateDot, QLabel#deviceDot {color:#2f6fde;font-size:12px;}
-QLabel#commandTitle {font-size:13px;font-weight:700;color:#40516b;}
-QLabel#commandInfo {font-size:12px;color:#8794a6;}
-QLabel#emptyState {font-size:13px;color:#8b98aa;}
-QLabel#sidebarHint {font-size:12px;color:#8492a5;}
-QLabel#sidebarLabel {font-size:11px;color:#8996a7;}
-QPushButton#ghostSmall {background:transparent;border:1px solid transparent;color:#5d6f87;padding:5px 8px;}
-QPushButton#ghostSmall:hover {background:#eef4fb;border-color:#dae5f2;}
-QPushButton#secondary {background:#eef4ff;border:1px solid #d9e7ff;color:#2865cb;padding:7px 12px;}
-QPushButton#sidebarButton {background:#f5f8fc;border:1px solid #e1e8f1;color:#52657f;padding:8px 12px;}
-QPushButton#dangerSmall {background:#fff4f0;border:1px solid #ffe2d8;color:#b65339;padding:5px 10px;}
-QFrame#card {
-    background:#ffffff;
-    border:1px solid #dfe6ef;
-    border-radius:12px;
-}
-QFrame#card:hover {
-    border-color:#d8e0ec;
-}
-QLabel {
-    background:transparent;
-    border:0;
-}
-QLabel#brand {
-    font-size:24px;
-    font-weight:700;
-    color:#172b4d;
-}
-QLabel#title {
-    font-size:17px;
-    font-weight:700;
-    color:#263958;
-}
-QLabel#small {
-    color:#687a93;
-    font-size:13px;
-}
-QLabel#mono {
-    font:14px Consolas;
-    color:#285ecc;
-    background:#f3f7ff;
-    border:1px solid #e4edff;
-    border-radius:8px;
-    padding:7px 10px;
-}
-QLineEdit {
-    border:1px solid #d6deea;
-    background:#fbfcfe;
-    padding:8px 10px;
-    border-radius:8px;
-    selection-background-color:#2f6fde;
-}
-QLineEdit:focus {
-    border-color:#4a83e8;
-    background:#ffffff;
-}
-QLineEdit:disabled {
-    background:#f0f3f7;
-    color:#8997aa;
-}
-QPushButton {
-    background:#ffffff;
-    border:1px solid #d4deeb;
-    border-radius:8px;
-    padding:8px 13px;
-    color:#344966;
-}
-QPushButton:hover {
-    background:#f5f9ff;
-    border-color:#8eb1e8;
-    color:#2459b3;
-}
-QPushButton:pressed {
-    background:#eaf2ff;
-}
-QPushButton#primary {
-    background:#2f6fde;
-    border-color:#2f6fde;
-    color:#ffffff;
-    font-weight:600;
-    padding:9px 14px;
-}
-QPushButton#primary:hover {
-    background:#255fc4;
-    border-color:#255fc4;
-}
-QPushButton#free {
-    color:#2466c4;
-    background:#edf4ff;
-    border:1px solid #dce9ff;
-    padding:2px 8px;
-}
-QPushButton#free:hover {
-    background:#e0ecff;
-}
-QPushButton#danger {
-    color:#b54d35;
-    background:#fff3ef;
-    border:1px solid #ffe1d8;
-    padding:2px 8px;
-}
-QPushButton#danger:hover {
-    background:#ffe8e1;
-}
-QPushButton#icon {
-    border:1px solid #d8e1ed;
-    background:#ffffff;
-    color:#49607c;
-    border-radius:9px;
-    padding:2px;
-    min-width:26px;
-    max-width:30px;
-    min-height:26px;
-    max-height:30px;
-}
-QPushButton#icon:hover {
-    background:#eef5ff;
-    border-color:#9cbbe9;
-    color:#2f6fde;
-}
-QPushButton#text {
-    border:none;
-    background:transparent;
-    color:#2f69d0;
-    padding:5px 6px;
-}
-QPushButton#text:hover {
-    background:#edf4ff;
-}
-QPushButton:disabled, QPushButton#primary:disabled, QPushButton#free:disabled,
-QPushButton#danger:disabled, QPushButton#text:disabled {
-    background:#f1f4f8;
-    color:#9aa8ba;
-    border-color:#e7ecf3;
-}
-QTableWidget {
-    border:none;
-    background:#ffffff;
-    alternate-background-color:#fbfcff;
-    outline:none;
-    gridline-color:transparent;
-    font-size:13px;
-}
-QTableWidget::item {
-    border-bottom:1px solid #eef2f7;
-    padding:2px;
-}
-QHeaderView::section {
-    color:#718198;
-    background:#f5f8fc;
-    font-size:12px;
-    font-weight:600;
-    border:none;
-    border-bottom:1px solid #e8edf4;
-    padding:9px 5px;
-}
-QScrollArea {
-    border:none;
-    background:transparent;
-}
-QScrollBar:vertical {
-    background:transparent;
-    width:8px;
-    margin:2px 0;
-}
-QScrollBar::handle:vertical {
-    background:#cbd5e3;
-    min-height:32px;
-    border-radius:4px;
-}
-QScrollBar::handle:vertical:hover {
-    background:#aab9cd;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height:0;
-}
-QFrame#userRow {
-    background:#f6f8fb;
-    border:1px solid #e3e9f1;
-    border-radius:8px;
-}
-QLabel#userName {font-size:12px;font-weight:600;color:#40526c;}
-QFrame#dialogCard {
-    background:#f7f9fc;
-    border:1px solid #e3e9f2;
-    border-radius:10px;
-}
-QLabel#dialogTitle {font-size:20px;font-weight:700;color:#1f304a;}
-QLabel#dialogText {font-size:13px;color:#6c7e94;}
-QPushButton#choice {text-align:left;padding:12px 14px;font-weight:600;color:#2c4d7b;background:#ffffff;border:1px solid #d8e3f0;}
-QPushButton#choice:hover {background:#eef5ff;border-color:#8db2e9;}
-QPushButton#choiceDanger {text-align:left;padding:12px 14px;font-weight:600;color:#a84631;background:#fff7f4;border:1px solid #f3d8ce;}
-QPushButton#choiceDanger:hover {background:#ffede6;border-color:#ebbfae;}
-QToolTip {
-    background:#1d2d46;
-    color:#ffffff;
-    padding:5px;
-    border:none;
-}
-QFrame#serverRow {
-    background:#ffffff;
-    border:1px solid #e7ebf2;
-    border-radius:9px;
-}
-QFrame#serverRow:hover {
-    background:#fafdff;
-    border-color:#cbd9ec;
-}
-QFrame#serverRow[selected="true"] {
-    background:#edf4ff;
-    border:1px solid #91b5ee;
-}
-QFrame#serverRow[inUse="true"] {
-    background:#edf4ff;
-    border:1px solid #91b5ee;
-}
-QFrame#serverRow[inUse="true"]:hover {
-    background:#edf4ff;
-    border-color:#91b5ee;
-}
-QTabWidget#mainTabs::pane {
-    border:0;
-    background:#f2f5f9;
-}
+QWidget { font:13px 'Microsoft YaHei UI'; color:#243449; }
+QMainWindow, QWidget#root, QWidget#shell { background:#edf2f8; }
+QTabWidget#mainTabs::pane { border:0; background:#f2f5fa; }
+QTabBar { background:#e7eef7; }
 QTabBar::tab {
-    background:#e8edf4;
-    color:#667890;
-    padding:10px 28px;
-    border:0;
+    background:transparent; color:#64748b; padding:10px 28px;
+    border:none; border-bottom:3px solid transparent; font-weight:600;
 }
+QTabBar::tab:hover { background:#eff5fc; color:#1d55bd; }
 QTabBar::tab:selected {
-    background:#f2f5f9;
-    color:#235dd9;
+    background:#f2f5fa; color:#1d55bd; border-bottom:3px solid #2563eb;
     font-weight:700;
 }
-QTableWidget#serviceTable {
-    border:1px solid #dfe6ef;
-    border-radius:10px;
-    background:#ffffff;
+QFrame#sidebar { background:#10233b; border:none; }
+QWidget#content { background:#f2f5fa; }
+QFrame#board { background:#ffffff; border:1px solid #dfe7f1; border-radius:14px; }
+QFrame#deviceStrip { background:#ffffff; border:1px solid #dfe7f1; border-radius:13px; }
+QFrame#statusPill { background:#ffffff; border:1px solid #dfe7f1; border-radius:16px; }
+QFrame#statusPill[tone="busy"] { background:#eef5ff; border-color:#c9defc; }
+QFrame#statusPill[tone="online"] { background:#e7f7ef; border-color:#b8e4d1; }
+QFrame#statusPill[tone="error"] { background:#fdeeee; border-color:#f4c9c9; }
+QFrame#statusPill[tone="busy"] QLabel#stateText { color:#1d55bd; }
+QFrame#statusPill[tone="online"] QLabel#stateText { color:#0b7a57; }
+QFrame#statusPill[tone="error"] QLabel#stateText { color:#b42318; }
+QFrame#statusPill[tone="busy"] QLabel#stateDot { color:#3b82f6; }
+QFrame#statusPill[tone="online"] QLabel#stateDot { color:#10b981; }
+QFrame#statusPill[tone="error"] QLabel#stateDot { color:#ef4444; }
+QFrame#commandBar { background:#ffffff; border:1px solid #dfe7f1; border-radius:13px; }
+QLabel { background:transparent; border:0; }
+QLabel#brand { font-size:21px; font-weight:700; color:#ffffff; }
+QLabel#pageTitle { font-size:26px; font-weight:700; color:#12233b; }
+QLabel#pageSubtitle { font-size:12px; color:#74849a; }
+QLabel#sectionTitle { font-size:12px; font-weight:700; color:#d7e5f5; }
+QLabel#boardTitle { font-size:16px; font-weight:700; color:#1c2f4a; }
+QLabel#boardInfo { font-size:12px; color:#74849a; }
+QLabel#stripTitle { font-size:12px; font-weight:700; color:#31445f; }
+QLabel#stripText { font-size:12px; color:#687b93; }
+QLabel#stateText { font-size:12px; font-weight:600; color:#64748b; }
+QLabel#stateDot { color:#94a3b8; font-size:12px; }
+QLabel#deviceDot { color:#0ea5a4; font-size:12px; }
+QLabel#commandTitle { font-size:13px; font-weight:700; color:#31445f; }
+QLabel#commandInfo { font-size:12px; color:#74849a; }
+QLabel#emptyState { font-size:13px; color:#94a3b8; }
+QLabel#sidebarHint { font-size:12px; color:#8ba3bd; }
+QLabel#sidebarLabel { font-size:11px; color:#8ba3bd; }
+QLabel#serverName { font-weight:600; font-size:13px; color:#e2edf8; }
+QLabel#serverName[selected="true"] { color:#ffffff; }
+QLabel#serverHost { font-size:11px; color:#90a9c4; }
+QLabel#serverDot { font-size:12px; color:#6a8db2; }
+QLabel#serverDot[selected="true"] { color:#60a5fa; }
+QLabel#userName { font-size:12px; font-weight:600; color:#eaf3ff; }
+QLabel#title { font-size:17px; font-weight:700; color:#1c2f4a; }
+QLabel#small { color:#687a93; font-size:13px; }
+QLabel#mono {
+    font:14px Consolas; color:#dbe7f5; background:#0f1e33;
+    border:1px solid #223b5a; border-radius:10px; padding:10px 12px;
 }
-QLabel#serviceMetric {
-    font-size:18px;
-    font-weight:700;
-    color:#213a5f;
+QLabel#command {
+    font:14px Consolas; color:#dbe7f5; background:#0f1e33;
+    border:1px solid #223b5a; border-radius:10px; padding:12px 14px;
 }
-QLabel#serviceMetricLabel {
-    font-size:11px;
-    color:#7c8ca2;
+QLabel#dialogTitle { font-size:20px; font-weight:700; color:#152740; }
+QLabel#dialogText { font-size:13px; color:#6b7c92; }
+QLabel#serviceMetric { font-size:18px; font-weight:700; color:#1c2f4a; }
+QLabel#serviceMetricLabel { font-size:11px; color:#7c8ca2; }
+QLineEdit {
+    border:1px solid #d5dfec; background:#f8fafd; padding:9px 11px; border-radius:9px;
+    selection-background-color:#2563eb; selection-color:#ffffff;
 }
-QLabel#serverDot {
-    font-size:17px;
-    color:#b5c0cf;
+QLineEdit:focus { border-color:#4c84e8; background:#ffffff; }
+QLineEdit:disabled { background:#f0f3f8; color:#95a3b6; }
+QCheckBox { color:#344966; spacing:7px; }
+QPushButton {
+    background:#ffffff; border:1px solid #d7e1ee; border-radius:9px;
+    padding:8px 14px; color:#33465f; font-weight:600;
 }
-QLabel#serverDot[selected="true"] {
-    color:#2f6fde;
+QPushButton:hover { background:#f5f9ff; border-color:#aac5ee; color:#1f5fd1; }
+QPushButton:pressed { background:#eaf2ff; }
+QPushButton#primary {
+    background:#2563eb; border-color:#2563eb; color:#ffffff;
+    font-weight:700; padding:9px 15px;
 }
+QPushButton#primary:hover { background:#1d4ed8; border-color:#1d4ed8; }
+QPushButton#secondary {
+    background:#eef5ff; border:1px solid #d4e4ff; color:#1e5cc9; padding:7px 12px;
+}
+QPushButton#secondary:hover { background:#e2efff; border-color:#adc9fa; color:#1849a9; }
+QPushButton#free {
+    color:#0d7a58; background:#ecf9f3; border:1px solid #c4ebda; padding:2px 8px;
+}
+QPushButton#free:hover { background:#e0f6ec; border-color:#98dcc1; color:#0a684a; }
+QPushButton#danger {
+    color:#b9382a; background:#fff2f0; border:1px solid #ffd9d4; padding:2px 8px;
+}
+QPushButton#danger:hover { background:#ffe7e2; border-color:#ffc1b8; color:#9f2b1f; }
+QPushButton#dangerSmall {
+    background:#fff3f1; border:1px solid #ffdad5; color:#b83a2c; padding:5px 10px;
+}
+QPushButton#dangerSmall:hover { background:#ffe9e4; border-color:#ffc4bb; color:#9e2d20; }
+QPushButton#ghostSmall {
+    background:transparent; border:1px solid transparent; color:#5a6d85;
+    padding:5px 9px; font-weight:500;
+}
+QPushButton#ghostSmall:hover { background:#edf4fc; border-color:#d9e4f2; color:#2a5cb0; }
+QPushButton#icon {
+    border:1px solid #d7e1ee; background:#ffffff; color:#445a75;
+    border-radius:9px; padding:0;
+}
+QPushButton#icon:hover { background:#eef5ff; border-color:#9cbbe9; color:#2563eb; }
+QPushButton#text { border:none; background:transparent; color:#1e5cc9; padding:5px 6px; }
+QPushButton#text:hover { background:#edf4ff; }
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
+QPushButton#free:disabled, QPushButton#danger:disabled, QPushButton#dangerSmall:disabled,
+QPushButton#text:disabled {
+    background:#f1f4f9; color:#a0adbf; border-color:#e4eaf2;
+}
+QPushButton#choice {
+    text-align:left; padding:12px 14px; font-weight:600; color:#1e5cc9;
+    background:#f5f9ff; border:1px solid #cadcf8;
+}
+QPushButton#choice:hover { background:#eaf3ff; border-color:#9bbcf2; }
+QPushButton#choiceDanger {
+    text-align:left; padding:12px 14px; font-weight:600; color:#b83a2c;
+    background:#fff7f5; border:1px solid #f3d8d2;
+}
+QPushButton#choiceDanger:hover { background:#ffede8; border-color:#eabfb5; }
+QTableWidget {
+    border:none; background:#ffffff; alternate-background-color:#fafcff; outline:none;
+    gridline-color:transparent; font-size:13px;
+    selection-background-color:#e8f2ff; selection-color:#17396b;
+}
+QTableWidget::item { border-bottom:1px solid #eef2f8; padding:0 8px; }
+QHeaderView { background:transparent; }
+QHeaderView::section {
+    color:#5b6d86; background:#f7f9fc; font-size:12px; font-weight:600;
+    border:none; border-right:1px solid #e1e9f3; border-bottom:1px solid #dfe7f1;
+    padding:10px 6px;
+}
+QHeaderView::section:last { border-right:none; }
+QHeaderView::section:hover { background:#edf4ff; color:#1d55bd; }
+QTableCornerButton::section { background:#f7f9fc; border:none; }
+QScrollArea { border:none; background:transparent; }
+QScrollBar:vertical { background:transparent; width:9px; margin:2px; }
+QScrollBar::handle:vertical { background:#c8d3e2; min-height:36px; border-radius:4px; }
+QScrollBar::handle:vertical:hover { background:#a9bacf; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+QScrollBar:horizontal { background:transparent; height:9px; margin:2px; }
+QScrollBar::handle:horizontal { background:#c8d3e2; min-width:36px; border-radius:4px; }
+QScrollBar::handle:horizontal:hover { background:#a9bacf; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+QFrame#userRow { background:#142a44; border:1px solid #254465; border-radius:10px; }
+QFrame#dialogCard { background:#ffffff; border:1px solid #dfe7f1; border-radius:14px; }
+QFrame#serverRow { background:#17304d; border:1px solid #244565; border-radius:11px; }
+QFrame#serverRow:hover { background:#1c3859; border-color:#3b6694; }
+QFrame#serverRow[selected="true"] { background:#1d456d; border:1px solid #4d8ad0; }
+QFrame#serverRow[inUse="true"] { background:#1b446b; border:1px solid #60a5fa; }
+QFrame#serverRow[inUse="true"]:hover { background:#1d4a74; border-color:#7ab7ff; }
+QScrollArea#serverScroll, QScrollArea#serverScroll > QWidget, QWidget#serverHost {
+    background:transparent; border:none;
+}
+QFrame#sidebar QPushButton#primary:disabled {
+    background:#1b344f; color:#6f8ca9; border-color:#294766;
+}
+QFrame#sidebar QPushButton#icon {
+    background:#17304d; border:1px solid #2a4a6c; border-radius:8px;
+    color:#d6e6f7; padding:0;
+}
+QFrame#sidebar QPushButton#icon:hover {
+    background:#23486f; border-color:#4d7ba8; color:#ffffff;
+}
+QFrame#sidebar QPushButton#icon:pressed { background:#1b3b5d; }
+QFrame#sidebar QPushButton#icon:disabled {
+    background:#142a44; border-color:#213c58; color:#55718f;
+}
+QFrame#sidebar QPushButton#sidebarButton {
+    background:#17304d; border:1px solid #294b6c; color:#dce9f7;
+    font-weight:600; border-radius:9px; padding:9px 12px;
+}
+QFrame#sidebar QPushButton#sidebarButton:hover {
+    background:#21486f; border-color:#4c7aa8; color:#ffffff;
+}
+QFrame#sidebar QPushButton#sidebarButton:pressed { background:#1b3b5d; }
+QFrame#sidebar QScrollBar::handle:vertical { background:#335573; }
+QFrame#sidebar QScrollBar::handle:vertical:hover { background:#4a749b; }
+QFrame#sidebar QCheckBox { color:#a9bfd6; }
+QToolTip { background:#11243c; color:#f2f7ff; padding:6px 8px; border:1px solid #2a4668; }
+QMenu { background:#ffffff; border:1px solid #dbe4f0; padding:6px; }
+QMenu::item { padding:7px 18px; border-radius:6px; }
+QMenu::item:selected { background:#eaf3ff; color:#1e5bc6; }
 """
 
 
@@ -554,13 +443,87 @@ def card(parent, stretch=0):
     return layout
 
 
+class PortTableWidget(QTableWidget):
+    """端口表：用细列线标记列边界，保持与管理端一致的清爽风格。"""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        viewport = self.viewport()
+        painter = QPainter(viewport)
+        painter.setPen(QPen(QColor("#e1e9f3"), 1))
+        height = viewport.height()
+        width = viewport.width()
+        for column in range(self.model().columnCount() - 1):
+            x = self.columnViewportPosition(column) + self.columnWidth(column) - 1
+            if 0 <= x < width:
+                painter.drawLine(x, 0, x, height)
+        painter.end()
+
+
+class PortItemDelegate(QStyledItemDelegate):
+    """把端口状态绘制成带圆点的彩色胶囊标签。"""
+
+    STATUS_STYLES = {
+        "空闲": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
+        "使用中": ("#fff4e3", "#f0d3a3", "#a15c07"),
+        "我的转发": ("#eaf2ff", "#c4daf8", "#1d55bd"),
+        "外部占用": ("#f1f4f8", "#dce4ee", "#64748b"),
+    }
+
+    def paint(self, painter, option, index):
+        if index.column() != 1:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = str(opt.text or "—")
+        opt.text = ""
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        background, border, foreground = self.STATUS_STYLES.get(
+            text, ("#f1f4f8", "#dce4ee", "#64748b"))
+        font = QFont(opt.font)
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        text_width = metrics.horizontalAdvance(text)
+        dot = 6.0
+        gap = 5.0
+        available = max(44.0, option.rect.width() - 8.0)
+        pill_width = min(max(52.0, dot + gap + text_width + 18.0), available)
+        pill_height = 24.0
+        rect = QRectF(
+            option.rect.center().x() - pill_width / 2.0 + 0.5,
+            option.rect.center().y() - pill_height / 2.0 + 0.5,
+            pill_width, pill_height)
+        painter.setPen(QPen(QColor(border), 1))
+        painter.setBrush(QColor(background))
+        painter.drawRoundedRect(rect, 12, 12)
+        content_width = dot + gap + text_width
+        left = rect.center().x() - content_width / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(foreground))
+        painter.drawEllipse(QRectF(left, rect.center().y() - dot / 2.0, dot, dot))
+        text_rect = QRectF(left + dot + gap, rect.top(),
+                           text_width + 2.0, rect.height())
+        painter.setPen(QColor(foreground))
+        painter.drawText(text_rect,
+                         int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                         text)
+        painter.restore()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
         self.setWindowTitle("ADB Team %s  ·  多人设备转发" % APP_VERSION)
         self.setWindowIcon(badge_icon())
-        self.resize(1180, 800)
-        self.setMinimumSize(970, 650)
+        self.resize(1380, 840)
+        self.setMinimumSize(1080, 700)
         self.setStyleSheet(STYLE)
         self.worker = None
         self.port = 0
@@ -569,6 +532,7 @@ class MainWindow(QMainWindow):
         self.snapshot = {}
         self.new_key = ""
         self.closing = False
+        self.last_error = False
         self.fetching = False
         self.login_succeeded = False
         self.bridge = Signals()
@@ -635,18 +599,18 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(350)
+        sidebar.setFixedWidth(328)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(18, 20, 18, 18)
-        side.setSpacing(13)
+        side.setContentsMargins(20, 22, 20, 20)
+        side.setSpacing(14)
         columns.addWidget(sidebar)
 
         brand = QHBoxLayout()
         icon = label("")
-        icon.setPixmap(self.windowIcon().pixmap(34, 34))
+        icon.setPixmap(self.windowIcon().pixmap(36, 36))
         brand.addWidget(icon)
         brand_text = QVBoxLayout()
-        brand_text.setSpacing(0)
+        brand_text.setSpacing(1)
         brand_text.addWidget(label("ADB Team", "brand"))
         brand_text.addWidget(label("多人设备转发", "sidebarHint"))
         brand.addLayout(brand_text)
@@ -657,20 +621,27 @@ class MainWindow(QMainWindow):
         section.addWidget(label("服务器", "sectionTitle"))
         section.addStretch()
         plus = button("+", self.new_profile, "icon")
+        plus.setFixedSize(28, 28)
         plus.setToolTip("新增服务器连接")
         section.addWidget(plus)
         self.batch_delete = button("−", self.delete_selected_profiles, "icon")
+        self.batch_delete.setFixedSize(28, 28)
         self.batch_delete.setToolTip("删除勾选的服务器")
         section.addWidget(self.batch_delete)
         side.addLayout(section)
 
         self.server_scroll = QScrollArea()
         self.server_scroll.setObjectName("serverScroll")
+        self.server_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.server_scroll.setAutoFillBackground(False)
+        self.server_scroll.viewport().setAutoFillBackground(False)
         self.server_scroll.setWidgetResizable(True)
         self.server_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.server_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.server_scroll.setMinimumHeight(180)
         self.server_host = QWidget()
+        self.server_host.setObjectName("serverHost")
+        self.server_host.setAutoFillBackground(False)
         self.server_rows = QVBoxLayout(self.server_host)
         self.server_rows.setContentsMargins(0, 0, 0, 0)
         self.server_rows.setSpacing(8)
@@ -684,7 +655,7 @@ class MainWindow(QMainWindow):
         user_row = QFrame()
         user_row.setObjectName("userRow")
         user_layout = QHBoxLayout(user_row)
-        user_layout.setContentsMargins(10, 8, 10, 8)
+        user_layout.setContentsMargins(11, 8, 11, 8)
         user_layout.setSpacing(7)
         user_layout.addWidget(label("当前用户", "sidebarLabel"))
         self.username = label(current_username(), "userName")
@@ -694,7 +665,7 @@ class MainWindow(QMainWindow):
         side.addWidget(user_row)
 
         self.enter = button("登录并查看端口", self.toggle, "primary")
-        self.enter.setMinimumHeight(40)
+        self.enter.setMinimumHeight(42)
         side.addWidget(self.enter)
         self.advanced = button("设置", self.settings, "sidebarButton")
         side.addWidget(self.advanced)
@@ -706,21 +677,24 @@ class MainWindow(QMainWindow):
         content = QWidget()
         content.setObjectName("content")
         body = QVBoxLayout(content)
-        body.setContentsMargins(28, 22, 28, 24)
-        body.setSpacing(18)
+        body.setContentsMargins(26, 24, 26, 24)
+        body.setSpacing(14)
         columns.addWidget(content, 1)
 
         header = QHBoxLayout()
+        header.setSpacing(10)
         heading = QVBoxLayout()
-        heading.setSpacing(2)
+        heading.setSpacing(1)
         heading.addWidget(label("设备端口", "pageTitle"))
         heading.addWidget(label("查看并使用团队成员共享的 Android 设备连接", "pageSubtitle"))
         header.addLayout(heading)
         header.addStretch()
         pill = QFrame()
         pill.setObjectName("statusPill")
+        pill.setProperty("tone", "idle")
+        self.status_pill = pill
         pill_layout = QHBoxLayout(pill)
-        pill_layout.setContentsMargins(11, 6, 11, 6)
+        pill_layout.setContentsMargins(12, 6, 12, 6)
         pill_layout.setSpacing(6)
         pill_layout.addWidget(label("●", "stateDot"))
         self.state = label("未登录", "stateText")
@@ -731,7 +705,8 @@ class MainWindow(QMainWindow):
         strip = QFrame()
         strip.setObjectName("deviceStrip")
         strip_layout = QHBoxLayout(strip)
-        strip_layout.setContentsMargins(14, 10, 12, 10)
+        strip_layout.setContentsMargins(15, 10, 12, 10)
+        strip_layout.setSpacing(9)
         strip_layout.addWidget(label("●", "deviceDot"))
         strip_copy = QVBoxLayout()
         strip_copy.setSpacing(1)
@@ -749,7 +724,8 @@ class MainWindow(QMainWindow):
         board_layout.setContentsMargins(0, 0, 0, 0)
         board_layout.setSpacing(0)
         board_header = QHBoxLayout()
-        board_header.setContentsMargins(18, 15, 18, 12)
+        board_header.setContentsMargins(18, 16, 18, 12)
+        board_header.setSpacing(8)
         board_header.addWidget(label("可用连接", "boardTitle"))
         board_header.addSpacing(10)
         self.summary = label("登录后自动刷新", "boardInfo")
@@ -761,17 +737,19 @@ class MainWindow(QMainWindow):
         board_header.addWidget(self.auto)
         board_layout.addLayout(board_header)
 
-        self.table = QTableWidget(0, 6)
+        self.table = PortTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["端口", "状态", "使用人", "计算机", "设备序列号", "操作"])
         self.table.verticalHeader().hide()
+        self.table.setMouseTracking(True)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setItemDelegate(PortItemDelegate(self.table))
         table_header = self.table.horizontalHeader()
         table_header.setStretchLastSection(False)
         table_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for i, width in [(0, 72), (1, 90), (5, 156), (4, 170)]:
+        for i, width in [(0, 72), (1, 92), (5, 156), (4, 180)]:
             table_header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(i, width)
         board_layout.addWidget(self.table, 1)
@@ -784,8 +762,8 @@ class MainWindow(QMainWindow):
         command = QFrame()
         command.setObjectName("commandBar")
         command_layout = QVBoxLayout(command)
-        command_layout.setContentsMargins(16, 12, 12, 12)
-        command_layout.setSpacing(8)
+        command_layout.setContentsMargins(16, 13, 16, 13)
+        command_layout.setSpacing(9)
         command_top = QHBoxLayout()
         command_top.addWidget(label("服务器命令", "commandTitle"))
         command_top.addStretch()
@@ -839,9 +817,9 @@ class MainWindow(QMainWindow):
                 dot.style().polish(dot)
             title = getattr(row, "server_title", None)
             if title is not None:
-                title.setStyleSheet(
-                    "font-weight:600;font-size:13px;color:%s;" %
-                    ("#235dd9" if selected else "#263b59"))
+                title.setProperty("selected", selected)
+                title.style().unpolish(title)
+                title.style().polish(title)
 
     def profile_endpoint(self, profile):
         return "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
@@ -884,15 +862,12 @@ class MainWindow(QMainWindow):
 
             text = QVBoxLayout()
             text.setSpacing(0)
-            name = label(self.profile_text(profile), "small")
-            name.setStyleSheet(
-                "font-weight:600;font-size:13px;color:%s;" %
-                ("#235dd9" if selected else "#263b59"))
+            name = label(self.profile_text(profile), "serverName")
+            name.setProperty("selected", selected)
             name.setFixedWidth(138)
             row.server_title = name
             text.addWidget(name)
-            sub = label(self.profile_subtitle(profile), "small")
-            sub.setStyleSheet("color:#8090a6;font-size:11px;")
+            sub = label(self.profile_subtitle(profile), "serverHost")
             sub.setFixedWidth(138)
             text.addWidget(sub)
             layout.addLayout(text, 1)
@@ -1024,11 +999,14 @@ class MainWindow(QMainWindow):
             return
         profile.pop("password", None)
 
-    def select_profile(self, index):
+    def select_profile(self, index, auto_connect=True):
         if not 0 <= index < len(self.cfg["servers"]):
             return
         previous = int(self.cfg.get("active", -1))
         if index == previous and not self.worker:
+            if auto_connect:
+                self.auto_connect_after_switch = True
+                QTimer.singleShot(0, self.toggle)
             return
         self.clear_transient_credentials(previous)
         self.cfg["active"] = index
@@ -1036,12 +1014,15 @@ class MainWindow(QMainWindow):
         save_config(self.cfg, CONFIG)
         self.check_devices()
         self.style_server_rows()
+        self.auto_connect_after_switch = bool(auto_connect)
         if self.worker:
             self.switching_to = index
             self.note("正在断开当前服务器并切换…")
             self.worker.stop.set()
             self.enter.setEnabled(False)
             self.style_server_rows()
+        elif auto_connect:
+            QTimer.singleShot(0, self.toggle)
 
     def new_profile(self):
         had_servers = bool(self.cfg["servers"])
@@ -1183,11 +1164,8 @@ class MainWindow(QMainWindow):
             return
         LOG.info("托盘切换服务器 index=%s name=%s", index,
                  self.profile_text(self.cfg["servers"][index]))
-        self.auto_connect_after_switch = True
         self.notify("正在切换服务器", self.profile_text(self.cfg["servers"][index]))
         self.select_profile(index)
-        if not self.worker:
-            QTimer.singleShot(0, self.toggle)
 
     def tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1413,10 +1391,23 @@ class MainWindow(QMainWindow):
             self.tray.hide()
         QApplication.instance().quit()
 
+    def set_status_tone(self, tone):
+        pill = getattr(self, "status_pill", None)
+        if pill is None:
+            return
+        pill.setProperty("tone", tone)
+        pill.style().unpolish(pill)
+        pill.style().polish(pill)
+
     def note(self, msg, error=False):
+        self.last_error = bool(error)
         self.notice.setText(msg)
         self.notice.setToolTip(msg)
         self.notice.setStyleSheet("color:%s" % ("#b5431c" if error else "#426184"))
+        if error:
+            self.set_status_tone("error")
+        elif self.auth:
+            self.set_status_tone("online")
 
     def save_prompt(self, value):
         self.new_key = value
@@ -1429,6 +1420,7 @@ class MainWindow(QMainWindow):
         self.enter.setText("登录并查看端口")
         self.enter.setEnabled(True)
         self.state.setText("未登录")
+        self.set_status_tone("idle")
         self.summary.setText("登录后自动刷新")
         self.connected_index = None
         self.connected_endpoint = ""
@@ -1458,6 +1450,8 @@ class MainWindow(QMainWindow):
                 self.clear_transient_credentials(int(self.cfg.get("active", -1)))
                 save_config(self.cfg, CONFIG)
                 self.note("已取消登录，未保存的 SSH 密码已清空")
+                self.login_request = LoginRequest()
+                self.auto_connect_after_switch = False
             return
         # Any failed attempt or manual logout ends the in-memory credential
         # lifetime unless the user chose to save it.
@@ -1470,6 +1464,8 @@ class MainWindow(QMainWindow):
             if not message or message.startswith("正在通过 SSH"):
                 message = "登录失败"
             self.note("%s；未保存的 SSH 密码已清空" % message, True)
+            self.state.setText("连接失败")
+            self.auto_connect_after_switch = False
         self.login_succeeded = False
         self.login_request = LoginRequest()
 
@@ -1566,12 +1562,18 @@ class MainWindow(QMainWindow):
             self.login_request.active = True
             self.login_request.endpoint = endpoint
         if not self.login_request.prompted:
-            save_choice = self.ask_save_credentials(profile)
-            if save_choice is None:
-                self.login_request = LoginRequest()
-                return
-            self.login_request.prompted = True
-            self.login_request.save_choice = bool(save_choice)
+            already_saved = (bool(profile.get("save_credentials"))
+                             and bool(profile.get("password") or profile.get("key")))
+            if already_saved:
+                self.login_request.prompted = True
+                self.login_request.save_choice = True
+            else:
+                save_choice = self.ask_save_credentials(profile)
+                if save_choice is None:
+                    self.login_request = LoginRequest()
+                    return
+                self.login_request.prompted = True
+                self.login_request.save_choice = bool(save_choice)
         save_choice = self.login_request.save_choice
         profile["save_credentials"] = bool(save_choice)
         if save_choice:
@@ -1588,9 +1590,11 @@ class MainWindow(QMainWindow):
         self.style_server_rows()
         self.pending_password = cfg.get("password", "")
         self.login_succeeded = False
+        self.last_error = False
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
         self.enter.setText("取消登录")
         self.state.setText("登录中")
+        self.set_status_tone("busy")
         self.note("正在通过 SSH 连接服务器…")
         self.worker = Worker(cfg, self.bridge)
         self.worker.start()
@@ -1627,6 +1631,8 @@ class MainWindow(QMainWindow):
             LOG.info("服务器登录成功 host=%s", cfg_host)
             self.auth = True
             self.login_succeeded = True
+            self.last_error = False
+            self.set_status_tone("online")
             self.enter.setText("退出登录")
             try:
                 ROOT.mkdir(exist_ok=True, parents=True)
@@ -1671,8 +1677,8 @@ class MainWindow(QMainWindow):
             p = row["port"]
             owner = leases.get(p, {})
             state = "mine" if p == self.port and owner else row["state"]
-            title, color = {"free": ("空闲", "#19866d"), "used": ("使用中", "#c06a2c"),
-                            "mine": ("我的转发", "#2f6fde"), "occupied": ("外部占用", "#7b8799")}[state]
+            title = {"free": "空闲", "used": "使用中",
+                     "mine": "我的转发", "occupied": "外部占用"}[state]
             for j, value in enumerate([str(p), title, owner.get("username"),
                                        owner.get("hostname"), owner.get("device_serial")]):
                 item = QTableWidgetItem(value or "—")
@@ -1681,9 +1687,11 @@ class MainWindow(QMainWindow):
                     item.setToolTip(value)
                 if j == 0:
                     item.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
-                item.setForeground(QColor(color if j == 1 else "#203756" if value else "#b4bfcd"))
+                if j != 1:
+                    item.setForeground(QColor("#1e3a8a" if j == 0 else
+                                              "#203756" if value else "#9aa9bc"))
                 if state == "mine":
-                    item.setBackground(QColor("#eef5ff"))
+                    item.setBackground(QColor("#e8f2ff"))
                 self.table.setItem(i, j, item)
             if state == "free":
                 action = button("连接", lambda _, n=p: self.connect_port(n), "free")

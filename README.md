@@ -162,8 +162,8 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.27
-git push origin v1.1.27
+git tag v1.1.28
+git push origin v1.1.28
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。

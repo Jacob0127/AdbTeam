@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "重新设计管理端界面：深色服务器侧栏、分组批量操作栏、彩色指标卡片、状态胶囊标签与浅色细线表格，让列边界清晰且整体更清爽。更新后会显示 1.1.27。"
+          $notes = "用户端界面同步升级为深色侧栏与浅色细线表格；管理端支持服务器列表一键全选/取消全选、新增服务器自动检查、自动比对远端服务版本并提示可更新；修复客户端已保存凭证仍重复弹窗以及登录失败后切换服务器不自动连接的问题。更新后会显示 1.1.28。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

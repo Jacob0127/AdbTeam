@@ -456,6 +456,71 @@ class Validation(unittest.TestCase):
             team_client.MainWindow.ask_save_credentials = original_prompt
             team_client.save_config = original_save
 
+    def test_client_saved_credentials_and_auto_connect_after_failure(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        class DummyWorker:
+            def __init__(self, config, signals):
+                self.stop = threading.Event()
+                self.cfg = config
+
+            def start(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        original_worker = team_client.Worker
+        original_prompt = team_client.MainWindow.ask_save_credentials
+        original_save = team_client.save_config
+        original_protect = team_client.protect_secret
+        original_unprotect = team_client.unprotect_secret
+        prompts = []
+        window = None
+        try:
+            team_client.Worker = DummyWorker
+            team_client.save_config = lambda *args, **kwargs: None
+            team_client.protect_secret = lambda value: value
+            team_client.unprotect_secret = lambda value: value
+            team_client.MainWindow.ask_save_credentials = lambda self, profile: (
+                prompts.append(profile.get("host")) or False)
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "saved", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1",
+                 "adb": "adb", "save_credentials": True},
+                {"name": "other", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2",
+                 "adb": "adb", "save_credentials": False},
+            ]
+            window.cfg["active"] = 0
+            window.check_devices = lambda: None
+            window.toggle()
+            self.assertIsNotNone(window.worker)
+            self.assertEqual(prompts, [])
+            window.finished()
+            self.assertIsNone(window.worker)
+            self.assertFalse(window.auto_connect_after_switch)
+            self.assertEqual(window.state.text(), "连接失败")
+            window.select_profile(1)
+            QTest.qWait(60)
+            self.assertEqual(window.cfg["active"], 1)
+            self.assertEqual(prompts, ["127.0.0.2"])
+            self.assertIsNotNone(window.worker)
+            self.assertTrue(window.auto_connect_after_switch)
+        finally:
+            if window is not None:
+                window.closing = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()
+            team_client.Worker = original_worker
+            team_client.MainWindow.ask_save_credentials = original_prompt
+            team_client.save_config = original_save
+            team_client.protect_secret = original_protect
+            team_client.unprotect_secret = original_unprotect
+
     def test_manage_servers_while_connected(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
@@ -585,6 +650,119 @@ class Validation(unittest.TestCase):
             team_admin.Link = original_link
             team_admin.service_status = original_status
 
+    def test_admin_select_all_and_new_server_auto_check(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+
+        class InlineThread:
+            def __init__(self, target, daemon=False, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        import concurrent.futures
+
+        class InlineExecutor:
+            def __init__(self, max_workers):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def submit(self, function, *args):
+                future = concurrent.futures.Future()
+                try:
+                    future.set_result(function(*args))
+                except Exception as exc:
+                    future.set_exception(exc)
+                return future
+
+        app = QApplication.instance() or QApplication([])
+        original_dialog = team_admin.MainWindow.profile_dialog
+        original_save = team_admin.save_config
+        original_snapshot = team_admin.service_snapshot
+        original_thread = team_admin.threading.Thread
+        original_executor = team_admin.ThreadPoolExecutor
+        original_signals = team_admin.Signals
+        original_latest = team_admin.latest_server_release
+        window = None
+        try:
+            queue_class = original_signals
+
+            class DirectSignals(queue_class):
+                service_row = type("Emitter", (), {
+                    "connect": lambda self, slot: setattr(self, "slot", slot),
+                    "emit": lambda self, index, state: self.slot(index, state),
+                })()
+                service_done = type("Emitter", (), {
+                    "connect": lambda self, slot: setattr(self, "slot", slot),
+                    "emit": lambda self, value: self.slot(value),
+                })()
+
+            team_admin.save_config = lambda *args, **kwargs: None
+            team_admin.threading.Thread = InlineThread
+            team_admin.ThreadPoolExecutor = InlineExecutor
+            team_admin.Signals = DirectSignals
+            team_admin.latest_server_release = lambda: "1.1.28"
+            team_admin.service_snapshot = lambda profile: {
+                "state": "运行中", "pid": 99, "ports": 3, "free": 2, "used": 1,
+                "detail": "HTTP 管理接口正常", "release": "1.1.28",
+                "autostart": False, "leases": [], "log": "", "operation": ""}
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "one", "host": "127.0.0.1", "ssh_user": "u1",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1"},
+                {"name": "two", "host": "127.0.0.2", "ssh_user": "u2",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2"},
+            ]
+            window.service_states = {
+                0: {"state": "运行中", "pid": 1, "ports": 3, "free": 2, "used": 1,
+                    "detail": "ok", "release": "1.1.27", "leases": []},
+                1: {"state": "离线", "pid": 2, "ports": 3, "free": 3, "used": 0,
+                    "detail": "stopped", "release": "1.1.28", "leases": []},
+            }
+            window.refresh_profiles()
+            window.render_service_table()
+            window.render_service_metrics()
+            self.assertEqual(window.select_all_button.text(), "全选")
+            window.toggle_select_all_profiles()
+            self.assertTrue(all(box.isChecked() for box in window.server_checks))
+            self.assertEqual(window.select_all_button.text(), "取消全选")
+            window.toggle_select_all_profiles()
+            self.assertFalse(any(box.isChecked() for box in window.server_checks))
+            self.assertEqual(window.select_all_button.text(), "全选")
+            self.assertEqual(window.service_table.item(0, 2).text(), "v1.1.27 · 可更新")
+            self.assertEqual(window.service_table.item(1, 2).text(), "v1.1.28 · 最新")
+            self.assertEqual(window.service_metrics["outdated"].text(), "1")
+            old_state = dict(window.service_states[0])
+            team_admin.MainWindow.profile_dialog = lambda self, profile, title: {
+                "name": "three", "host": "127.0.0.3", "ssh_user": "u3",
+                "ssh_port": 22, "api_port": 8000, "password": "p3"}
+            window.add_profile()
+            self.assertEqual(len(window.cfg["servers"]), 3)
+            self.assertEqual(window.service_states[0], old_state)
+            self.assertEqual(window.service_states[2]["state"], "运行中")
+            self.assertEqual(window.service_states[2]["release"], "1.1.28")
+            self.assertEqual(window.service_table.item(2, 2).text(), "v1.1.28 · 最新")
+        finally:
+            team_admin.MainWindow.profile_dialog = original_dialog
+            team_admin.save_config = original_save
+            team_admin.service_snapshot = original_snapshot
+            team_admin.threading.Thread = original_thread
+            team_admin.ThreadPoolExecutor = original_executor
+            team_admin.Signals = original_signals
+            team_admin.latest_server_release = original_latest
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_service_snapshot_preserves_lease_details(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
@@ -650,14 +828,14 @@ class Validation(unittest.TestCase):
             }
             window.refresh_profiles()
             window.render_service_table()
-            used_cell = window.service_table.cellWidget(0, 5)
+            used_cell = window.service_table.cellWidget(0, 6)
             self.assertIsNotNone(used_cell)
             used_button = used_cell.findChild(team_admin.QPushButton)
             self.assertEqual(used_button.text(), "1")
-            self.assertEqual(window.service_table.item(0, 5).text(), "")
+            self.assertEqual(window.service_table.item(0, 6).text(), "")
             self.assertEqual(used_button.objectName(), "usedCount")
             self.assertEqual(used_button.width(), 56)
-            self.assertEqual(window.service_table.columnWidth(5), 76)
+            self.assertEqual(window.service_table.columnWidth(6), 72)
 
             def inspect_dialog(dialog):
                 if dialog.windowTitle().startswith("服务详情"):
@@ -811,6 +989,9 @@ class Validation(unittest.TestCase):
             state = team_service.state_snapshot()
             self.assertTrue(state["running"])
             self.assertEqual(state["pid"], 4321)
+            from version import APP_VERSION
+            self.assertEqual(team_service.RELEASE, APP_VERSION)
+            self.assertEqual(state["release"], APP_VERSION)
         finally:
             team_service.read_pid = original_read_pid
             team_service.owned_processes = original_owned
@@ -1306,12 +1487,12 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_states[1]["state"], "运行中")
             self.assertFalse(window.service_running)
             self.assertEqual(window.service_metrics["running"].text(), "2")
-            auto_cell = window.service_table.cellWidget(0, 7)
+            auto_cell = window.service_table.cellWidget(0, 8)
             auto_button = auto_cell.findChild(team_admin.QPushButton)
             self.assertEqual(auto_button.text(), "开启自启")
             self.assertEqual(auto_button.width(), 100)
             self.assertTrue(auto_button.isEnabled())
-            cell = window.service_table.cellWidget(0, 8)
+            cell = window.service_table.cellWidget(0, 9)
             buttons = cell.findChildren(team_admin.QPushButton)
             self.assertEqual([item.text() for item in buttons], ["开启", "关闭", "更新"])
             self.assertFalse(buttons[0].isEnabled())
@@ -1321,11 +1502,11 @@ class Validation(unittest.TestCase):
             self.assertIn("双击服务器 127.0.0.1 可查看最近服务日志",
                           window.service_table.item(0, 0).toolTip())
             self.assertEqual(buttons[0].width(), 64)
-            self.assertEqual(window.service_table.columnWidth(8), 216)
+            self.assertEqual(window.service_table.columnWidth(9), 216)
             headers = [window.service_table.horizontalHeaderItem(i).text()
                        for i in range(window.service_table.columnCount())]
-            self.assertEqual(headers, ["IP地址", "状态", "PID", "端口", "空闲",
-                                       "使用中", "说明", "自启", "操作"])
+            self.assertEqual(headers, ["IP地址", "状态", "服务版本", "PID", "端口",
+                                       "空闲", "使用中", "说明", "自启", "操作"])
             table_header = window.service_table.horizontalHeader()
             self.assertTrue(all(table_header.sectionResizeMode(i) ==
                                 team_admin.QHeaderView.ResizeMode.Interactive
@@ -1338,6 +1519,9 @@ class Validation(unittest.TestCase):
             self.assertIsInstance(window.service_table.itemDelegate(),
                                   team_admin.ServiceItemDelegate)
             self.assertFalse(window.service_table.showGrid())
+            self.assertEqual(window.service_table.columnCount(), 10)
+            self.assertEqual(window.service_table.item(0, 2).text(), "旧版 · 可更新")
+            self.assertIn("可更新", window.service_table.item(0, 2).toolTip())
             table_header.resizeSection(0, 210)
             self.assertEqual(window.service_table.columnWidth(0), 210)
             header_buttons = (window.service_refresh, window.service_package_update,
