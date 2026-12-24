@@ -78,12 +78,12 @@ def setup_logging():
 
 
 class Signals(QObject):
-    status = pyqtSignal(dict)
-    note = pyqtSignal(str, bool)
-    lease = pyqtSignal(int)
-    host = pyqtSignal(str)
-    done = pyqtSignal()
-    devices = pyqtSignal(str, str)
+    status = pyqtSignal(str, dict)
+    note = pyqtSignal(str, str, bool)
+    lease = pyqtSignal(str, int)
+    host = pyqtSignal(str, str)
+    done = pyqtSignal(str)
+    devices = pyqtSignal(str, str, str)
 
 
 class LoginRequest:
@@ -97,11 +97,33 @@ class LoginRequest:
         self.resume_after_host_confirmation = False
 
 
+class SessionState:
+    """Runtime state for one independent server connection."""
+
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
+        self.worker = None
+        self.port = 0
+        self.pending = False
+        self.auth = False
+        self.snapshot = {}
+        self.new_key = ""
+        self.last_error = False
+        self.login_succeeded = False
+        self.pending_password = ""
+        self.auto_connect_after_switch = False
+        self.login_request = LoginRequest()
+        self.note_text = ""
+        self.note_error = False
+
+
 class Worker(threading.Thread):
     def __init__(self, cfg, signals):
         super().__init__(daemon=True)
         self.cfg = cfg
         self.signals = signals
+        self.endpoint = str(cfg.get("session_endpoint") or
+                            "%s:%s" % (cfg.get("host", ""), cfg.get("ssh_port", 22)))
         self.commands = queue.Queue()
         self.stop = threading.Event()
         self.serial = ""
@@ -109,21 +131,21 @@ class Worker(threading.Thread):
 
     def error(self, text):
         LOG.warning("后台提示：%s", text)
-        self.signals.note.emit(text, True)
+        self.signals.note.emit(self.endpoint, text, True)
 
     def cycle(self, link):
         next_status = time.monotonic() + 3
         while not self.stop.is_set():
             if time.monotonic() >= next_status:
-                self.signals.status.emit(link.status())
+                self.signals.status.emit(self.endpoint, link.status())
                 next_status = time.monotonic() + 3
             try:
                 link.tick(self.serial, self.error)
                 if self.previous:
                     old, self.previous = self.previous, None
                     grant = link.attach(self.serial, port=old["port"], resume=old["resume"])
-                    self.signals.lease.emit(grant["port"])
-                    self.signals.note.emit("已恢复原端口的转发", False)
+                    self.signals.lease.emit(self.endpoint, grant["port"])
+                    self.signals.note.emit(self.endpoint, "已恢复原端口的转发", False)
                     next_status = 0
                 try:
                     command, port, expected = self.commands.get(timeout=0.03)
@@ -132,23 +154,23 @@ class Worker(threading.Thread):
                 next_status = 0
                 if command == "release":
                     link.release()
-                    self.signals.lease.emit(0)
-                    self.signals.note.emit("已断开转发，端口已释放", False)
+                    self.signals.lease.emit(self.endpoint, 0)
+                    self.signals.note.emit(self.endpoint, "已断开转发，端口已释放", False)
                 elif command == "connect":
                     # 建立转发前检查本机 ADB，尤其不能因本机配置错误中断同事的工作。
                     try:
                         self.serial, warning = devices(self.cfg["adb"])
                     except Exception as exc:
                         raise RequestError("本机 ADB 不可用：%s" % exc)
-                    self.signals.devices.emit(self.serial, warning)
+                    self.signals.devices.emit(self.endpoint, self.serial, warning)
                     if self.stop.is_set():
                         return
                     grant = link.attach(self.serial, port, expected)
-                    self.signals.lease.emit(grant["port"])
-                    self.signals.note.emit("转发已建立。请在服务器上执行下方命令", False)
+                    self.signals.lease.emit(self.endpoint, grant["port"])
+                    self.signals.note.emit(self.endpoint, "转发已建立。请在服务器上执行下方命令", False)
             except RequestError as exc:
                 self.error(str(exc))
-                self.signals.lease.emit(link.lease["port"] if link.lease else 0)
+                self.signals.lease.emit(self.endpoint, link.lease["port"] if link.lease else 0)
                 next_status = 0
 
     def run(self):
@@ -161,13 +183,13 @@ class Worker(threading.Thread):
                 try:
                     ssh = login(self.cfg)
                     link = Link(ssh, self.cfg)
-                    self.signals.status.emit(link.status())
+                    self.signals.status.emit(self.endpoint, link.status())
                     if not self.previous:
-                        self.signals.note.emit("服务器已连接，请选择一个端口", False)
+                        self.signals.note.emit(self.endpoint, "服务器已连接，请选择一个端口", False)
                     self.cycle(link)
                     break
                 except NewHost as exc:
-                    self.signals.host.emit(str(exc))
+                    self.signals.host.emit(self.endpoint, str(exc))
                     break
                 except paramiko.AuthenticationException:
                     LOG.warning("SSH 认证失败 host=%s user=%s",
@@ -187,7 +209,7 @@ class Worker(threading.Thread):
                         self.error("连接失败：%s" % exc)
                         break
                     failures += 1
-                    self.signals.lease.emit(-1)
+                    self.signals.lease.emit(self.endpoint, -1)
                     self.error("网络中断，正在尝试恢复原端口（%s/4）" % failures)
                     if ssh:
                         ssh.close()
@@ -201,7 +223,7 @@ class Worker(threading.Thread):
                         ssh.close()
         finally:
             LOG.info("SSH 工作线程结束 host=%s", self.cfg.get("host"))
-            self.signals.done.emit()
+            self.signals.done.emit(self.endpoint)
 
 
 
@@ -256,6 +278,7 @@ QLabel#serverName[selected="true"] { color:#ffffff; }
 QLabel#serverHost { font-size:11px; color:#90a9c4; }
 QLabel#serverDot { font-size:12px; color:#6a8db2; }
 QLabel#serverDot[selected="true"] { color:#60a5fa; }
+QLabel#serverDot[online="true"] { color:#34d399; }
 QLabel#userName { font-size:12px; font-weight:600; color:#eaf3ff; }
 QLabel#title { font-size:17px; font-weight:700; color:#1c2f4a; }
 QLabel#small { color:#687a93; font-size:13px; }
@@ -361,6 +384,8 @@ QFrame#dialogCard { background:#ffffff; border:1px solid #dfe7f1; border-radius:
 QFrame#serverRow { background:#17304d; border:1px solid #244565; border-radius:11px; }
 QFrame#serverRow:hover { background:#1c3859; border-color:#3b6694; }
 QFrame#serverRow[selected="true"] { background:#1d456d; border:1px solid #4d8ad0; }
+QFrame#serverRow[connected="true"][selected="false"] { background:#173b5d; border-color:#3b7dc4; }
+QFrame#serverRow[connected="true"][selected="false"]:hover { background:#1c446c; border-color:#5b9ada; }
 QFrame#serverRow[inUse="true"] { background:#1b446b; border:1px solid #60a5fa; }
 QFrame#serverRow[inUse="true"]:hover { background:#1d4a74; border-color:#7ab7ff; }
 QScrollArea#serverScroll, QScrollArea#serverScroll > QWidget, QWidget#serverHost {
@@ -535,33 +560,20 @@ class MainWindow(QMainWindow):
         self.resize(1380, 840)
         self.setMinimumSize(1080, 700)
         self.setStyleSheet(STYLE)
-        self.worker = None
-        self.port = 0
-        self.pending = False
-        self.auth = False
-        self.snapshot = {}
-        self.new_key = ""
         self.closing = False
-        self.last_error = False
         self.fetching = False
-        self.login_succeeded = False
-        self.bridge = Signals()
-        self.bridge.note.connect(self.note)
-        self.bridge.lease.connect(self.set_port)
-        self.bridge.status.connect(self.show_status)
-        self.bridge.devices.connect(self.show_devices)
-        self.bridge.host.connect(self.save_prompt)
-        self.bridge.done.connect(self.finished)
         self.cfg = load_config(CONFIG) if not offline else normalize_config({})
         self.options = self.cfg["options"]
         self.tray = None
-        self.connected_index = None
-        self.connected_endpoint = ""
-        self.switching_to = None
-        self.auto_connect_after_switch = False
+        self.sessions = {}
+        self.bridge = Signals()
+        self.bridge.note.connect(self.on_session_note)
+        self.bridge.lease.connect(self.on_session_lease)
+        self.bridge.status.connect(self.on_session_status)
+        self.bridge.devices.connect(self.on_session_devices)
+        self.bridge.host.connect(self.on_session_host)
+        self.bridge.done.connect(self.on_session_done)
         self.pending_login = False
-        self.pending_password = ""
-        self.login_request = LoginRequest()
         self.pending_update = None
         self.update_prompt_open = False
         self.update_check_manual = False
@@ -575,7 +587,7 @@ class MainWindow(QMainWindow):
         self.notified_to_tray = False
         self.device_set = None
         self.build()
-        self.set_port(0)
+        self.apply_active_session()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_devices)
         self.health_timer = QTimer(self)
@@ -588,6 +600,171 @@ class MainWindow(QMainWindow):
             self.setup_tray()
             self.check_devices()
             QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
+
+    # ------------------------------------------------------- 多服务器会话状态
+
+    def current_endpoint(self):
+        profile = self.current_profile()
+        return self.profile_endpoint(profile) if profile else ""
+
+    def get_session(self, endpoint, create=False):
+        endpoint = str(endpoint or "")
+        state = self.sessions.get(endpoint)
+        if state is None and create and endpoint:
+            state = SessionState(endpoint)
+            self.sessions[endpoint] = state
+        return state
+
+    def active_session(self, create=False):
+        return self.get_session(self.current_endpoint(), create=create)
+
+    def profile_index_by_endpoint(self, endpoint):
+        for index, profile in enumerate(self.cfg.get("servers", [])):
+            if self.profile_endpoint(profile) == endpoint:
+                return index
+        return -1
+
+    def profile_for_endpoint(self, endpoint):
+        index = self.profile_index_by_endpoint(endpoint)
+        return self.cfg["servers"][index] if index >= 0 else {}
+
+    def session_in_use(self, state):
+        return bool(state and (state.worker is not None or state.auth or
+                               state.port or state.pending))
+
+    @property
+    def worker(self):
+        state = self.active_session()
+        return state.worker if state else None
+
+    @worker.setter
+    def worker(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.worker = value
+
+    @property
+    def port(self):
+        state = self.active_session()
+        return state.port if state else 0
+
+    @port.setter
+    def port(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.port = int(value)
+
+    @property
+    def pending(self):
+        state = self.active_session()
+        return state.pending if state else False
+
+    @pending.setter
+    def pending(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.pending = bool(value)
+
+    @property
+    def auth(self):
+        state = self.active_session()
+        return state.auth if state else False
+
+    @auth.setter
+    def auth(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.auth = bool(value)
+
+    @property
+    def snapshot(self):
+        state = self.active_session()
+        return state.snapshot if state else {}
+
+    @snapshot.setter
+    def snapshot(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.snapshot = value
+
+    @property
+    def new_key(self):
+        state = self.active_session()
+        return state.new_key if state else ""
+
+    @new_key.setter
+    def new_key(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.new_key = str(value or "")
+
+    @property
+    def last_error(self):
+        state = self.active_session()
+        return state.last_error if state else False
+
+    @last_error.setter
+    def last_error(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.last_error = bool(value)
+
+    @property
+    def login_succeeded(self):
+        state = self.active_session()
+        return state.login_succeeded if state else False
+
+    @login_succeeded.setter
+    def login_succeeded(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.login_succeeded = bool(value)
+
+    @property
+    def pending_password(self):
+        state = self.active_session()
+        return state.pending_password if state else ""
+
+    @pending_password.setter
+    def pending_password(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.pending_password = str(value or "")
+
+    @property
+    def auto_connect_after_switch(self):
+        state = self.active_session()
+        return state.auto_connect_after_switch if state else False
+
+    @auto_connect_after_switch.setter
+    def auto_connect_after_switch(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.auto_connect_after_switch = bool(value)
+
+    @property
+    def login_request(self):
+        state = self.active_session()
+        return state.login_request if state else LoginRequest()
+
+    @login_request.setter
+    def login_request(self, value):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.login_request = value
+
+    @property
+    def connected_endpoint(self):
+        state = self.active_session()
+        return state.endpoint if self.session_in_use(state) else ""
+
+    @property
+    def connected_index(self):
+        state = self.active_session()
+        if not self.session_in_use(state):
+            return None
+        index = int(self.cfg.get("active", -1))
+        return index if index >= 0 else None
 
     def build(self):
         root = QWidget()
@@ -819,15 +996,20 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", 0))
         for index, row in enumerate(self.server_row_widgets):
             selected = index == active
-            in_use = self.profile_in_use(self.cfg["servers"][index])
+            profile = self.cfg["servers"][index]
+            endpoint = self.profile_endpoint(profile)
+            state = self.sessions.get(endpoint)
+            in_use = self.session_in_use(state)
             row.setProperty("selected", selected)
-            row.setProperty("inUse", in_use)
+            row.setProperty("connected", in_use)
+            row.setProperty("inUse", in_use and selected)
             row.style().unpolish(row)
             row.style().polish(row)
             dot = getattr(row, "server_dot", None)
             if dot is not None:
                 dot.setText("●" if selected else "○")
-                dot.setProperty("selected", selected)
+                dot.setProperty("selected", selected or in_use)
+                dot.setProperty("online", bool(state and state.port > 0))
                 dot.style().unpolish(dot)
                 dot.style().polish(dot)
             title = getattr(row, "server_title", None)
@@ -835,17 +1017,53 @@ class MainWindow(QMainWindow):
                 title.setProperty("selected", selected)
                 title.style().unpolish(title)
                 title.style().polish(title)
+            sub = getattr(row, "server_sub", None)
+            if sub is not None:
+                status = self.session_status_text(endpoint)
+                host = profile.get("host") or "未填写地址"
+                base = self.profile_subtitle(profile)
+                sub.setText("%s · %s" % (host, status) if status else base)
+                sub.setToolTip("%s · %s" % (base, status) if status else base)
+            gear = getattr(row, "server_gear", None)
+            if gear is not None:
+                gear.setEnabled(not in_use)
+                gear.setToolTip("当前服务器使用中，退出登录后可编辑" if in_use else "编辑服务器")
+            minus = getattr(row, "server_minus", None)
+            if minus is not None:
+                minus.setEnabled(not in_use)
+                minus.setToolTip("当前服务器使用中，退出登录后可删除" if in_use else "删除服务器")
+        count = len(self.cfg.get("servers", []))
+        connected = sum(1 for profile in self.cfg.get("servers", [])
+                        if self.session_in_use(self.sessions.get(self.profile_endpoint(profile))))
+        if count:
+            self.server_summary.setText(
+                "已连接 %s 个服务器；点击行可切换或连接（共 %s 个）" % (connected, count))
+
+    def session_status_text(self, endpoint):
+        state = self.sessions.get(endpoint)
+        if state is None:
+            return ""
+        if state.port > 0:
+            return "端口 %s" % state.port
+        if state.port < 0:
+            return "恢复端口…"
+        if state.auth:
+            return "已登录 · 分配端口…" if state.pending else "已登录"
+        if state.worker is not None:
+            return "正在连接…"
+        if state.last_error:
+            return "连接失败"
+        return ""
 
     def profile_endpoint(self, profile):
         return "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
 
     def profile_in_use(self, profile):
-        return bool(self.connected_endpoint) and self.profile_endpoint(profile) == self.connected_endpoint
+        return self.session_in_use(self.sessions.get(self.profile_endpoint(profile)))
 
     def row_clicked(self, event, index):
         if event.button() == Qt.MouseButton.LeftButton:
-            if not self.profile_in_use(self.cfg["servers"][index]):
-                self.select_profile(index)
+            self.select_profile(index)
         event.accept()
 
     def schedule_server_rows(self):
@@ -861,7 +1079,8 @@ class MainWindow(QMainWindow):
             row.setObjectName("serverRow")
             row.setProperty("selected", selected)
             row.setProperty("inUse", in_use)
-            row.setCursor(Qt.CursorShape.ArrowCursor if in_use else Qt.CursorShape.PointingHandCursor)
+            row.setProperty("connected", in_use)
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.mousePressEvent = lambda event, n=index: self.row_clicked(event, n)
             layout = QHBoxLayout(row)
             row.setMinimumHeight(64)
@@ -884,6 +1103,7 @@ class MainWindow(QMainWindow):
             text.addWidget(name)
             sub = label(self.profile_subtitle(profile), "serverHost")
             sub.setFixedWidth(138)
+            row.server_sub = sub
             text.addWidget(sub)
             layout.addLayout(text, 1)
 
@@ -898,12 +1118,14 @@ class MainWindow(QMainWindow):
             gear.setFixedSize(28, 28)
             gear.setEnabled(not in_use)
             gear.setToolTip("当前服务器使用中，退出登录后可编辑" if in_use else "编辑服务器")
+            row.server_gear = gear
             layout.addWidget(gear)
 
             minus = button("−", lambda _, n=index: self.delete_profile(n), "icon")
             minus.setFixedSize(28, 28)
             minus.setEnabled(not in_use)
             minus.setToolTip("当前服务器使用中，退出登录后可删除" if in_use else "删除服务器")
+            row.server_minus = minus
             layout.addWidget(minus)
             self.server_rows.insertWidget(self.server_rows.count() - 1, row)
             self.server_row_widgets.append(row)
@@ -913,6 +1135,7 @@ class MainWindow(QMainWindow):
             if count else "暂无服务器，请点击右上角 + 新增连接")
         self.enter.setEnabled(bool(count))
         self.update_select_all_button()
+        self.style_server_rows()
 
     def update_select_all_button(self):
         button = getattr(self, "select_all_button", None)
@@ -1042,26 +1265,24 @@ class MainWindow(QMainWindow):
         if not 0 <= index < len(self.cfg["servers"]):
             return
         previous = int(self.cfg.get("active", -1))
-        if index == previous and not self.worker:
-            if auto_connect:
-                self.auto_connect_after_switch = True
-                QTimer.singleShot(0, self.toggle)
+        profile = self.cfg["servers"][index]
+        endpoint = self.profile_endpoint(profile)
+        state = self.get_session(endpoint)
+        if index == previous:
+            if auto_connect and (state is None or state.worker is None):
+                state = self.get_session(endpoint, create=True)
+                state.auto_connect_after_switch = True
+                QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
             return
-        self.clear_transient_credentials(previous)
         self.cfg["active"] = index
-        self.load_profile(self.cfg["servers"][index])
+        self.load_profile(profile)
         save_config(self.cfg, CONFIG)
         self.check_devices()
-        self.style_server_rows()
-        self.auto_connect_after_switch = bool(auto_connect)
-        if self.worker:
-            self.switching_to = index
-            self.note("正在断开当前服务器并切换…")
-            self.worker.stop.set()
-            self.enter.setEnabled(False)
-            self.style_server_rows()
-        elif auto_connect:
-            QTimer.singleShot(0, self.toggle)
+        self.apply_active_session()
+        if auto_connect and (state is None or state.worker is None):
+            state = self.get_session(endpoint, create=True)
+            state.auto_connect_after_switch = True
+            QTimer.singleShot(0, lambda ep=endpoint: self.start_login_for(ep))
 
     def new_profile(self):
         had_servers = bool(self.cfg["servers"])
@@ -1088,18 +1309,24 @@ class MainWindow(QMainWindow):
         data = self.profile_dialog(original, "编辑服务器连接")
         if data is None:
             return
-        if index == self.connected_index and any(
+        original_endpoint = self.profile_endpoint(original)
+        if self.profile_in_use(original) and any(
                 str(data.get(key)) != str(original.get(key)) for key in endpoint_keys):
             QMessageBox.information(
                 self, "正在连接服务器",
                 "当前服务器正在使用中。可以修改名称和记住的凭据；"
                 "IP、用户名、SSH 端口或 API 端口请在切换或退出登录后修改。")
             return
+        if original_endpoint != self.profile_endpoint(data):
+            old_state = self.sessions.get(original_endpoint)
+            if old_state is not None and not self.session_in_use(old_state):
+                self.sessions.pop(original_endpoint, None)
         self.cfg["servers"][index] = data
         if was_active:
             self.cfg["active"] = index
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
+        self.apply_active_session()
         if self.pending_login:
             self.pending_login = False
             QTimer.singleShot(100, self.toggle)
@@ -1107,27 +1334,32 @@ class MainWindow(QMainWindow):
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
-        if index == self.connected_index:
+        profile = self.cfg["servers"][index]
+        if self.profile_in_use(profile):
             QMessageBox.information(
                 self, "正在连接服务器",
                 "请先切换到其他服务器或退出登录，再删除当前正在使用的服务器。")
             return
-        profile = self.cfg["servers"][index]
         if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
             return
+        endpoint = self.profile_endpoint(profile)
+        self.sessions.pop(endpoint, None)
         del self.cfg["servers"][index]
-        self.cfg["active"] = min(index, len(self.cfg["servers"]) - 1) if self.cfg["servers"] else -1
-        if self.connected_index is not None and index < self.connected_index:
-            self.connected_index -= 1
+        active = int(self.cfg.get("active", 0))
+        if index < active:
+            active -= 1
+        self.cfg["active"] = (min(active, len(self.cfg["servers"]) - 1)
+                              if self.cfg["servers"] else -1)
         save_config(self.cfg, CONFIG)
         self.schedule_server_rows()
+        self.apply_active_session()
 
     def delete_selected_profiles(self):
         indexes = [i for i, check in enumerate(self.server_checks) if check.isChecked()]
         if not indexes:
             QMessageBox.information(self, "删除服务器", "请先勾选要删除的服务器。")
             return
-        if self.connected_index in indexes:
+        if any(self.profile_in_use(self.cfg["servers"][index]) for index in indexes):
             QMessageBox.information(
                 self, "正在连接服务器",
                 "当前正在使用的服务器不能批量删除。请取消勾选它，或先切换、退出登录。")
@@ -1135,11 +1367,13 @@ class MainWindow(QMainWindow):
         if not self.confirm("批量删除服务器", "确定删除勾选的 %s 个服务器吗？" % len(indexes)):
             return
         for index in reversed(indexes):
+            endpoint = self.profile_endpoint(self.cfg["servers"][index])
+            self.sessions.pop(endpoint, None)
             del self.cfg["servers"][index]
-        if self.connected_index is not None:
-            self.connected_index -= sum(index < self.connected_index for index in indexes)
-        self.cfg["active"] = (min(int(self.cfg.get("active", 0)),
-                                 len(self.cfg["servers"]) - 1)
+        removed_before_active = sum(index < int(self.cfg.get("active", 0))
+                                    for index in indexes)
+        active = max(0, int(self.cfg.get("active", 0)) - removed_before_active)
+        self.cfg["active"] = (min(active, len(self.cfg["servers"]) - 1)
                               if self.cfg["servers"] else -1)
         save_config(self.cfg, CONFIG)
         count = len(self.cfg["servers"])
@@ -1148,14 +1382,19 @@ class MainWindow(QMainWindow):
             if count else "暂无服务器，请点击右上角 + 新增连接")
         self.enter.setEnabled(bool(count))
         self.schedule_server_rows()
+        self.apply_active_session()
 
     def tray_server_menu_title(self):
-        if self.auth and self.port > 0:
-            return "切换服务器（当前端口 %s）" % self.port
+        ports = [state.port for state in self.sessions.values() if state.port > 0]
+        if len(ports) == 1:
+            return "切换服务器（当前端口 %s）" % ports[0]
+        if len(ports) > 1:
+            return "切换服务器（已连接 %s 个：%s）" % (
+                len(ports), " / ".join(str(port) for port in ports))
         return "切换服务器（自动分配空闲端口）"
 
-    def tray_server_display(self):
-        profile = self.current_profile()
+    def tray_server_display(self, profile=None):
+        profile = profile if profile is not None else self.current_profile()
         if not profile:
             return ""
         host = str(profile.get("host") or "")
@@ -1166,24 +1405,27 @@ class MainWindow(QMainWindow):
 
     def tray_tooltip_text(self):
         lines = ["ADB Team"]
-        display = self.tray_server_display()
-        if self.auth:
-            if display:
-                lines.append("服务器：%s" % display)
-            if self.port > 0:
-                lines.append("端口：%s" % self.port)
-            elif self.port < 0:
-                lines.append("状态：正在恢复原端口…")
-            elif self.pending:
-                lines.append("状态：正在分配端口…")
-            else:
-                lines.append("状态：已登录，未分配端口")
-        elif self.worker:
-            if display:
-                lines.append("服务器：%s" % display)
-            lines.append("状态：正在连接…")
-        else:
+        for profile in self.cfg.get("servers", []):
+            state = self.sessions.get(self.profile_endpoint(profile))
+            if state is None or not self.session_in_use(state):
+                continue
+            display = self.tray_server_display(profile)
+            if display and len(display) > 46:
+                display = display[:43] + "..."
+            if state.port > 0:
+                lines.append("%s · 端口 %s" % (display, state.port))
+            elif state.port < 0:
+                lines.append("%s · 正在恢复端口…" % display)
+            elif state.auth:
+                lines.append("%s · %s" % (
+                    display, "正在分配端口…" if state.pending else "已登录，等待端口"))
+            elif state.worker is not None:
+                lines.append("%s · 正在连接…" % display)
+        if len(lines) == 1:
             lines.append("状态：未连接")
+        elif len(lines) > 8:
+            hidden = len(lines) - 7
+            lines = lines[:7] + ["…还有 %s 个服务器" % hidden]
         return "\n".join(lines)
 
     def update_tray_tooltip(self):
@@ -1232,17 +1474,21 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", -1))
         for index, profile in enumerate(servers):
             label = self.profile_text(profile)
-            if index == active:
-                if self.auth and self.port > 0:
-                    label += "（端口 %s）" % self.port
-                elif self.auth:
+            state = self.sessions.get(self.profile_endpoint(profile))
+            if state is not None and self.session_in_use(state):
+                if state.port > 0:
+                    label += "（端口 %s）" % state.port
+                elif state.port < 0:
+                    label += "（恢复端口…）"
+                elif state.auth:
                     label += "（已登录，未分配端口）"
-                elif self.worker:
+                elif state.worker is not None:
                     label += "（正在连接…）"
             action = menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(index == active)
-            action.setEnabled(not (index == active and self.auth and self.port > 0))
+            action.setEnabled(not (index == active and state is not None and
+                                   state.auth and state.port > 0))
             action.triggered.connect(
                 lambda checked=False, i=index: self.switch_server_from_tray(i))
 
@@ -1250,11 +1496,13 @@ class MainWindow(QMainWindow):
         if not 0 <= index < len(self.cfg.get("servers", [])):
             return
         active = int(self.cfg.get("active", -1))
-        if self.worker and index == active:
-            if self.auth and self.port > 0:
-                self.notify("ADB Team", "该服务器已经连接并占用端口 %s。" % self.port)
-            elif self.auth and not self.pending:
-                self.connect_port(None)
+        endpoint = self.profile_endpoint(self.cfg["servers"][index])
+        state = self.sessions.get(endpoint)
+        if index == active and state is not None and state.worker is not None:
+            if state.auth and state.port > 0:
+                self.notify("ADB Team", "该服务器已经连接并占用端口 %s。" % state.port)
+            elif state.auth and not state.pending:
+                self.connect_port_for(endpoint, None)
             else:
                 self.notify("ADB Team", "正在登录或建立转发，请稍候。")
             return
@@ -1278,11 +1526,14 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def log_health(self):
-        worker = self.worker.is_alive() if self.worker else False
+        active = [(state.endpoint, state.port,
+                   state.worker.is_alive() if state.worker else False,
+                   state.auth, state.pending)
+                  for state in self.sessions.values()
+                  if self.session_in_use(state)]
         LOG.info(
-            "健康检查 auth=%s worker=%s port=%s pending=%s fetching=%s "
-            "visible=%s threads=%s", self.auth, worker, self.port,
-            self.pending, self.fetching, self.isVisible(),
+            "健康检查 sessions=%s fetching=%s visible=%s threads=%s",
+            active, self.fetching, self.isVisible(),
             threading.active_count())
 
     def open_log_directory(self):
@@ -1313,8 +1564,9 @@ class MainWindow(QMainWindow):
     def quit_app(self):
         LOG.info("用户退出客户端")
         self.closing = True
-        if self.worker:
-            self.worker.stop.set()
+        for state in self.sessions.values():
+            if state.worker is not None:
+                state.worker.stop.set()
         save_config(self.cfg, CONFIG)
         if self.tray:
             self.tray.hide()
@@ -1480,8 +1732,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "更新失败", str(exc))
             return
         self.closing = True
-        if self.worker:
-            self.worker.stop.set()
+        for state in self.sessions.values():
+            if state.worker is not None:
+                state.worker.stop.set()
         save_config(self.cfg, CONFIG)
         if self.tray:
             self.tray.hide()
@@ -1495,75 +1748,175 @@ class MainWindow(QMainWindow):
         pill.style().unpolish(pill)
         pill.style().polish(pill)
 
-    def note(self, msg, error=False):
-        self.last_error = bool(error)
+    def show_notice_ui(self, msg, error=False):
         self.notice.setText(msg)
         self.notice.setToolTip(msg)
         self.notice.setStyleSheet("color:%s" % ("#b5431c" if error else "#426184"))
+
+    def apply_active_session(self):
+        self.style_server_rows()
+        endpoint = self.current_endpoint()
+        state = self.active_session()
+        profile = self.current_profile()
+        host = str(profile.get("host") or "") if profile else ""
+        if state is None:
+            self.enter.setText("登录并查看端口")
+            self.enter.setEnabled(bool(self.cfg.get("servers")))
+            self.state.setText("未登录")
+            self.set_status_tone("idle")
+            self.summary.setText("登录后自动刷新")
+            self.cmd.setText("连接后显示服务器 ADB 命令")
+            self.render()
+            self.show_notice_ui("关闭窗口后可选择在后台继续运行。")
+            self.update_tray_tooltip()
+            return
+        if state.worker is not None:
+            stopping = state.worker.stop.is_set()
+            if stopping:
+                self.enter.setText("正在退出…")
+                self.enter.setEnabled(False)
+            elif state.auth:
+                self.enter.setText("退出登录")
+                self.enter.setEnabled(True)
+            else:
+                self.enter.setText("取消登录")
+                self.enter.setEnabled(True)
+        else:
+            self.enter.setText("登录并查看端口")
+            self.enter.setEnabled(bool(self.cfg.get("servers")))
+        if state.auth:
+            self.state.setText("已登录 · " + host)
+            self.set_status_tone("online")
+        elif state.worker is not None:
+            self.state.setText("登录中")
+            self.set_status_tone("busy")
+        elif state.last_error:
+            self.state.setText("连接失败")
+            self.set_status_tone("error")
+        else:
+            self.state.setText("未登录")
+            self.set_status_tone("idle")
+        pool = (state.snapshot or {}).get("pool") or {}
+        if pool:
+            self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
+                                 (pool["total"], pool["free"], pool["used"]))
+        else:
+            self.summary.setText("登录后自动刷新")
+        port = state.port
+        self.cmd.setText(
+            "adb -H 127.0.0.1 -P %s devices" % port if port > 0 else
+            "正在恢复原端口…" if port < 0 else "连接后显示服务器 ADB 命令")
+        self.render()
+        if state.note_text:
+            self.show_notice_ui(state.note_text, state.note_error)
+        else:
+            self.show_notice_ui("关闭窗口后可选择在后台继续运行。")
+        self.update_tray_tooltip()
+
+    def note(self, msg, error=False):
+        state = self.active_session(create=True)
+        if state is not None:
+            state.note_text = msg
+            state.note_error = bool(error)
+            state.last_error = bool(error)
+        self.show_notice_ui(msg, error)
         if error:
             self.set_status_tone("error")
-        elif self.auth:
+        elif state is not None and state.auth:
             self.set_status_tone("online")
+        elif state is not None and state.worker is not None:
+            self.set_status_tone("busy")
+        self.style_server_rows()
+        self.update_tray_tooltip()
 
     def save_prompt(self, value):
-        self.new_key = value
+        state = self.active_session(create=True)
+        if state is not None:
+            state.new_key = str(value or "")
 
-    def finished(self):
-        LOG.info("客户端连接状态结束")
-        self.worker = None
-        self.auth = False
-        self.snapshot = {}
-        self.enter.setText("登录并查看端口")
-        self.enter.setEnabled(True)
-        self.state.setText("未登录")
-        self.set_status_tone("idle")
-        self.summary.setText("登录后自动刷新")
-        self.connected_index = None
-        self.connected_endpoint = ""
-        self.set_port(0)
-        if self.switching_to is not None:
-            self.switching_to = None
-            self.style_server_rows()
-            QTimer.singleShot(100, self.toggle)
+    def on_session_host(self, endpoint, value):
+        state = self.get_session(endpoint, create=True)
+        state.new_key = str(value or "")
+
+    def on_session_note(self, endpoint, msg, error=False):
+        state = self.get_session(endpoint, create=True)
+        state.note_text = msg
+        state.note_error = bool(error)
+        state.last_error = bool(error)
+        if endpoint == self.current_endpoint():
+            self.show_notice_ui(msg, error)
+            if error:
+                self.set_status_tone("error")
+            elif state.auth:
+                self.set_status_tone("online")
+            elif state.worker is not None:
+                self.set_status_tone("busy")
+        self.style_server_rows()
+        self.update_tray_tooltip()
+
+    def on_session_done(self, endpoint):
+        LOG.info("客户端连接状态结束 host=%s", endpoint)
+        state = self.sessions.get(endpoint)
+        if state is None:
             return
+        state.worker = None
+        state.auth = False
+        state.snapshot = {}
+        state.port = 0
+        state.pending = False
+        index = self.profile_index_by_endpoint(endpoint)
+        profile = self.cfg["servers"][index] if index >= 0 else {}
+        active = endpoint == self.current_endpoint()
         if self.closing:
-            save_config(self.cfg, CONFIG)
-            QApplication.instance().quit()
+            if active:
+                self.apply_active_session()
             return
-        if self.new_key:
-            key, self.new_key = self.new_key, ""
+        if state.new_key:
+            key, state.new_key = state.new_key, ""
+            display = self.tray_server_display(profile) if profile else endpoint
             msg = ("首次连接 %s，请与管理员核对 SSH 主机指纹。\n\n%s\n\n确认信任并继续登录？"
-                   % (self.endpoint, key))
+                   % (endpoint, key))
             if self.confirm("确认服务器身份", msg):
-                self.cfg["keys"][self.endpoint] = key
-                profile = self.current_profile()
-                profile["fingerprint"] = key
-                profile["password"] = self.pending_password
-                self.save_profile(profile)
-                self.login_request.resume_after_host_confirmation = True
-                self.toggle()
-            else:
-                self.clear_transient_credentials(int(self.cfg.get("active", -1)))
+                self.cfg.setdefault("keys", {})[endpoint] = key
+                if index >= 0:
+                    self.cfg["servers"][index]["fingerprint"] = key
+                    self.cfg["servers"][index]["password"] = state.pending_password
                 save_config(self.cfg, CONFIG)
-                self.note("已取消登录，未保存的 SSH 密码已清空")
-                self.login_request = LoginRequest()
-                self.auto_connect_after_switch = False
+                state.login_request.resume_after_host_confirmation = True
+                self.start_login_for(endpoint)
+            else:
+                if index >= 0:
+                    self.clear_transient_credentials(index)
+                save_config(self.cfg, CONFIG)
+                state.note_text = "已取消登录，未保存的 SSH 密码已清空"
+                state.note_error = False
+                state.login_request = LoginRequest()
+                state.auto_connect_after_switch = False
+                if active:
+                    self.apply_active_session()
+            self.style_server_rows()
+            self.update_tray_tooltip()
             return
-        # Any failed attempt or manual logout ends the in-memory credential
-        # lifetime unless the user chose to save it.
-        self.clear_transient_credentials(int(self.cfg.get("active", -1)))
+        if index >= 0:
+            self.clear_transient_credentials(index)
         save_config(self.cfg, CONFIG)
-        if self.login_succeeded:
-            self.note("已退出登录，未保存的 SSH 密码已清空")
+        if state.login_succeeded:
+            state.note_text = "已退出登录，未保存的 SSH 密码已清空"
+            state.note_error = False
         else:
-            message = self.notice.text()
+            message = state.note_text
             if not message or message.startswith("正在通过 SSH"):
                 message = "登录失败"
-            self.note("%s；未保存的 SSH 密码已清空" % message, True)
-            self.state.setText("连接失败")
-            self.auto_connect_after_switch = False
-        self.login_succeeded = False
-        self.login_request = LoginRequest()
+            state.note_text = "%s；未保存的 SSH 密码已清空" % message
+            state.note_error = True
+            state.last_error = True
+        state.login_succeeded = False
+        state.login_request = LoginRequest()
+        state.auto_connect_after_switch = False
+        if active:
+            self.apply_active_session()
+        self.style_server_rows()
+        self.update_tray_tooltip()
 
     def confirm(self, title, text):
         dialog = QDialog(self)
@@ -1622,55 +1975,72 @@ class MainWindow(QMainWindow):
         return save_box.isChecked()
 
     def toggle(self):
-        resuming = self.login_request.resume_after_host_confirmation
-        self.login_request.resume_after_host_confirmation = False
-        if not resuming and not self.new_key and not self.pending_login:
-            self.login_request = LoginRequest()
         if not self.cfg.get("servers"):
             self.note("尚未配置服务器，请点击 + 新增连接", True)
             self.pending_login = True
             self.new_profile()
             return
-        if self.worker:
-            self.worker.stop.set()
-            self.enter.setEnabled(False)
-            self.enter.setText("正在退出…")
-            self.pending = True
-            self.render()
-            self.note("已请求退出登录")
+        endpoint = self.current_endpoint()
+        state = self.get_session(endpoint)
+        if state is not None and state.worker is not None:
+            state.worker.stop.set()
+            state.pending = True
+            state.note_text = "已请求退出登录"
+            state.note_error = False
+            if endpoint == self.current_endpoint():
+                self.apply_active_session()
+            else:
+                self.style_server_rows()
+                self.update_tray_tooltip()
             return
-        index = int(self.cfg.get("active", -1))
-        profile = dict(self.current_profile())
+        self.start_login_for(endpoint)
+
+    def start_login_for(self, endpoint):
+        index = self.profile_index_by_endpoint(endpoint)
+        if index < 0:
+            return
+        state = self.get_session(endpoint, create=True)
+        if state.worker is not None:
+            return
+        resuming = state.login_request.resume_after_host_confirmation
+        state.login_request.resume_after_host_confirmation = False
+        if not resuming and not state.new_key and not self.pending_login:
+            state.login_request = LoginRequest()
+        profile = dict(self.cfg["servers"][index])
         if not profile or not all(profile.get(key) for key in ("host", "ssh_user")):
-            self.note("请补全服务器连接信息，保存后将自动继续登录", True)
             self.pending_login = True
+            if endpoint == self.current_endpoint():
+                self.note("请补全服务器连接信息，保存后将自动继续登录", True)
             self.edit_profile(index)
             return
         if not profile.get("password") and not profile.get("key"):
-            self.note("请填写 SSH 密码或私钥路径，保存后将自动继续登录", True)
             self.pending_login = True
+            if endpoint == self.current_endpoint():
+                self.note("请填写 SSH 密码或私钥路径，保存后将自动继续登录", True)
             self.edit_profile(index)
             return
-        endpoint = "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
+        endpoint = self.profile_endpoint(profile)
         LOG.info("开始登录服务器 endpoint=%s", endpoint)
-        if not self.login_request.active or self.login_request.endpoint != endpoint:
-            self.login_request = LoginRequest()
-            self.login_request.active = True
-            self.login_request.endpoint = endpoint
-        if not self.login_request.prompted:
+        request = state.login_request
+        if not request.active or request.endpoint != endpoint:
+            request = LoginRequest()
+            request.active = True
+            request.endpoint = endpoint
+            state.login_request = request
+        if not request.prompted:
             already_saved = (bool(profile.get("save_credentials"))
                              and bool(profile.get("password") or profile.get("key")))
             if already_saved:
-                self.login_request.prompted = True
-                self.login_request.save_choice = True
+                request.prompted = True
+                request.save_choice = True
             else:
                 save_choice = self.ask_save_credentials(profile)
                 if save_choice is None:
-                    self.login_request = LoginRequest()
+                    state.login_request = LoginRequest()
                     return
-                self.login_request.prompted = True
-                self.login_request.save_choice = bool(save_choice)
-        save_choice = self.login_request.save_choice
+                request.prompted = True
+                request.save_choice = bool(save_choice)
+        save_choice = request.save_choice
         profile["save_credentials"] = bool(save_choice)
         if save_choice:
             profile["password"] = protect_secret(unprotect_secret(profile.get("password", "")))
@@ -1678,23 +2048,23 @@ class MainWindow(QMainWindow):
         save_config(self.cfg, CONFIG)
         cfg = dict(profile)
         cfg["username"] = current_username()
+        cfg["session_endpoint"] = endpoint
         if cfg.get("password", "").startswith("dpapi:"):
             cfg["password"] = unprotect_secret(cfg["password"])
-        self.endpoint = "%s:%s" % (cfg["host"], cfg["ssh_port"])
-        self.connected_index = index
-        self.connected_endpoint = self.endpoint
-        self.style_server_rows()
-        self.pending_password = cfg.get("password", "")
-        self.login_succeeded = False
-        self.last_error = False
-        cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(self.endpoint, "")
-        self.enter.setText("取消登录")
-        self.state.setText("登录中")
-        self.set_status_tone("busy")
-        self.note("正在通过 SSH 连接服务器…")
-        self.worker = Worker(cfg, self.bridge)
-        self.worker.start()
-        self.update_tray_tooltip()
+        state.pending_password = cfg.get("password", "")
+        state.login_succeeded = False
+        state.last_error = False
+        state.pending = False
+        state.note_text = "正在通过 SSH 连接服务器…"
+        state.note_error = False
+        cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(endpoint, "")
+        state.worker = Worker(cfg, self.bridge)
+        state.worker.start()
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
 
     def check_devices(self):
         if self.fetching:
@@ -1708,49 +2078,70 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 LOG.warning("ADB 设备检查失败 adb=%s", path, exc_info=True)
                 ready, error = "", str(exc)
-            self.bridge.devices.emit(ready, error)
+            self.bridge.devices.emit("", ready, error)
         threading.Thread(target=run, daemon=True).start()
 
-    def show_devices(self, ready, error):
+    def on_session_devices(self, endpoint, ready, error):
         self.fetching = False
         info = " · ".join(filter(None, (ready, error))) or "未检测到在线设备"
         self.device.setText(info)
         self.device.setToolTip(info)
-        if self.worker:
-            self.worker.serial = ready
+        state = self.sessions.get(endpoint) if endpoint else self.active_session()
+        if state is not None and state.worker is not None:
+            state.worker.serial = ready
 
-    def show_status(self, data):
-        if not self.worker or self.worker.stop.is_set():
+    def show_devices(self, ready, error):
+        self.on_session_devices(self.current_endpoint(), ready, error)
+
+    def on_session_lease(self, endpoint, port):
+        state = self.get_session(endpoint, create=True)
+        state.port = int(port)
+        state.pending = int(port) < 0
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def on_session_status(self, endpoint, data):
+        state = self.sessions.get(endpoint)
+        if state is None or state.worker is None or state.worker.stop.is_set():
             return
-        cfg_host = self.current_profile().get("host", "")
+        profile = self.profile_for_endpoint(endpoint)
+        cfg_host = profile.get("host", "")
         auto_connect = False
-        if not self.auth:
+        if not state.auth:
             LOG.info("服务器登录成功 host=%s", cfg_host)
-            self.auth = True
-            self.login_succeeded = True
-            self.last_error = False
-            self.set_status_tone("online")
-            self.enter.setText("退出登录")
+            state.auth = True
+            state.login_succeeded = True
+            state.last_error = False
             try:
                 ROOT.mkdir(exist_ok=True, parents=True)
                 save_config(self.cfg, CONFIG)
             except OSError:
-                self.note("无法保存连接设置", True)
-            if self.auto_connect_after_switch:
-                self.auto_connect_after_switch = False
+                state.note_text = "无法保存连接设置"
+                state.note_error = True
+            if state.auto_connect_after_switch:
+                state.auto_connect_after_switch = False
                 auto_connect = True
-        self.snapshot = data
-        self.state.setText("已登录 · " + cfg_host)
-        pool = data["pool"]
-        self.summary.setText("共 %s 个   ·   空闲 %s   ·   使用中 %s" %
-                             (pool["total"], pool["free"], pool["used"]))
-        self.render()
-        self.update_tray_tooltip()
+        state.snapshot = data
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
         if auto_connect:
+            pool = data["pool"]
             if pool.get("free"):
-                QTimer.singleShot(0, lambda: self.connect_port(None))
+                QTimer.singleShot(0, lambda ep=endpoint: self.connect_port_for(ep, None))
             else:
-                self.notify("ADB Team", "服务器已登录，但目前没有空闲端口。")
+                self.notify("ADB Team", "%s 已登录，但目前没有空闲端口。" % cfg_host)
+
+    def show_status(self, data):
+        self.on_session_status(self.current_endpoint(), data)
+
+    def finished(self):
+        self.on_session_done(self.current_endpoint())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1810,39 +2201,57 @@ class MainWindow(QMainWindow):
             self.table.setCellWidget(i, 5, cell)
         self.fit_rows()
 
-    def send(self, command, port=None, expected=""):
-        if self.worker and self.auth and not self.pending:
+    def send_for(self, endpoint, command, port=None, expected=""):
+        state = self.sessions.get(endpoint)
+        if state and state.worker and state.auth and not state.pending:
             if command != "refresh":
-                self.pending = True
-                self.render()
-                self.update_tray_tooltip()
-            self.worker.commands.put((command, port, expected))
+                state.pending = True
+                if endpoint == self.current_endpoint():
+                    self.apply_active_session()
+                else:
+                    self.style_server_rows()
+                    self.update_tray_tooltip()
+            state.worker.commands.put((command, port, expected))
 
-    def connect_port(self, port, owner=None):
+    def send(self, command, port=None, expected=""):
+        self.send_for(self.current_endpoint(), command, port, expected)
+
+    def connect_port_for(self, endpoint, port, owner=None):
         if owner and not self.confirm("强制转发", "端口 %s 正由 %s（%s）使用。\n\n"
                                       "接管会立即中断对方在该端口上的调试。确认继续？"
                                       % (port, owner["username"], owner["hostname"])):
             return
-        if not self.worker or self.pending or not self.auth:
+        state = self.sessions.get(endpoint)
+        if not state or not state.worker or state.pending or not state.auth:
             return
-        self.note("正在建立转发…")
-        self.send("connect", port, owner["lease_id"] if owner else "")
+        state.note_text = "正在建立转发…"
+        state.note_error = False
+        if endpoint == self.current_endpoint():
+            self.show_notice_ui(state.note_text, False)
+        self.send_for(endpoint, "connect", port, owner["lease_id"] if owner else "")
+
+    def connect_port(self, port, owner=None):
+        self.connect_port_for(self.current_endpoint(), port, owner)
 
     def set_port(self, port):
-        self.port = port
-        self.pending = port < 0
-        self.cmd.setText("adb -H 127.0.0.1 -P %s devices" % port if port > 0 else
-                         "正在恢复原端口…" if port < 0 else "连接后显示服务器 ADB 命令")
-        self.render()
-        self.update_tray_tooltip()
+        state = self.active_session(create=True)
+        if state is not None:
+            state.port = int(port)
+            state.pending = int(port) < 0
+        self.apply_active_session()
 
     def copy_cmd(self):
         QApplication.clipboard().setText(self.cmd.text())
         self.note("已复制，请在服务器终端执行")
 
     def release(self):
-        self.note("正在断开转发…")
-        self.send("release")
+        endpoint = self.current_endpoint()
+        state = self.get_session(endpoint)
+        if state is not None:
+            state.note_text = "正在断开转发…"
+            state.note_error = False
+            self.show_notice_ui(state.note_text, False)
+        self.send_for(endpoint, "release")
 
     def closeEvent(self, event):
         if getattr(self, "closing", False):

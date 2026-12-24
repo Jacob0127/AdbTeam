@@ -550,8 +550,6 @@ class Validation(unittest.TestCase):
             ]
             window.cfg["active"] = 0
             window.worker = type("Worker", (), {"stop": threading.Event()})()
-            window.connected_index = 0
-            window.connected_endpoint = window.profile_endpoint(window.cfg["servers"][0])
             window.refresh_profiles()
             self.assertTrue(window.profile_in_use(window.cfg["servers"][0]))
             self.assertFalse(window.profile_in_use(window.cfg["servers"][1]))
@@ -588,18 +586,20 @@ class Validation(unittest.TestCase):
                 "ssh_port": 22, "api_port": 8000, "password": "p3",
                 "adb": "adb", "save_credentials": False,
             })
-            window.select_profile(1)
+            old_worker = window.worker
+            window.select_profile(1, auto_connect=False)
             self.assertEqual(window.cfg["active"], 1)
-            self.assertTrue(window.worker.stop.is_set())
+            self.assertFalse(old_worker.stop.is_set())
 
+            window.cfg["active"] = 0
             window.worker = None
-            window.connected_endpoint = ""
             window.cfg["servers"].append({
                 "name": "third", "host": "127.0.0.4", "ssh_user": "four",
                 "ssh_port": 22, "api_port": 8000, "password": "p4",
                 "adb": "adb", "save_credentials": False,
             })
-            window.connected_index = 2
+            window.cfg["active"] = 2
+            window.worker = type("Worker", (), {"stop": threading.Event()})()
             window.delete_profile(0)
             self.assertEqual(window.connected_index, 1)
         finally:
@@ -920,14 +920,147 @@ class Validation(unittest.TestCase):
             self.assertTrue(actions[0].isChecked())
             switched = []
             window.check_devices = lambda: None
-            window.toggle = lambda: switched.append(window.cfg["active"])
+            window.start_login_for = lambda endpoint: switched.append(endpoint)
             window.switch_server_from_tray(1)
             QTest.qWait(20)
             self.assertEqual(window.cfg["active"], 1)
             self.assertTrue(window.auto_connect_after_switch)
-            self.assertEqual(switched, [1])
+            self.assertEqual(switched, ["127.0.0.2:22"])
         finally:
             team_client.save_config = original_save
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_client_multi_server_sessions_stay_connected(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import queue
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+
+        workers = {}
+
+        class DummyWorker:
+            def __init__(self, config, signals):
+                self.cfg = config
+                self.endpoint = config["session_endpoint"]
+                self.stop = threading.Event()
+                self.commands = queue.Queue()
+                self.serial = ""
+                workers[self.endpoint] = self
+
+            def start(self):
+                pass
+
+        app = QApplication.instance() or QApplication([])
+        original_worker = team_client.Worker
+        original_save = team_client.save_config
+        original_protect = team_client.protect_secret
+        original_unprotect = team_client.unprotect_secret
+        window = None
+        try:
+            team_client.Worker = DummyWorker
+            team_client.save_config = lambda *args, **kwargs: None
+            team_client.protect_secret = lambda value: value
+            team_client.unprotect_secret = lambda value: value
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [
+                {"name": "上海", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000, "password": "p1",
+                 "adb": "adb", "save_credentials": True},
+                {"name": "深圳", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000, "password": "p2",
+                 "adb": "adb", "save_credentials": True},
+            ]
+            window.cfg["active"] = 0
+            window.refresh_profiles()
+            window.check_devices = lambda: None
+            ep_a = window.profile_endpoint(window.cfg["servers"][0])
+            ep_b = window.profile_endpoint(window.cfg["servers"][1])
+
+            state_a = window.get_session(ep_a, create=True)
+            state_a.auto_connect_after_switch = True
+            window.start_login_for(ep_a)
+            worker_a = workers[ep_a]
+            data_a = {
+                "pool": {"total": 3, "free": 2, "used": 1, "ports": [
+                    {"port": 5030, "state": "used"},
+                    {"port": 5031, "state": "free"},
+                    {"port": 5032, "state": "free"}]},
+                "leases": [{"port": 5030, "username": "me", "hostname": "PC",
+                            "device_serial": "A"}]}
+            window.on_session_status(ep_a, data_a)
+            QTest.qWait(20)
+            self.assertEqual(worker_a.commands.get_nowait(), ("connect", None, ""))
+            window.on_session_lease(ep_a, 5030)
+            self.assertEqual(window.active_session().port, 5030)
+
+            window.select_profile(1)
+            QTest.qWait(20)
+            state_b = window.get_session(ep_b, create=True)
+            worker_b = workers[ep_b]
+            self.assertFalse(worker_a.stop.is_set())
+            self.assertIs(state_a.worker, worker_a)
+            self.assertEqual(state_a.port, 5030)
+            self.assertTrue(state_a.auth)
+            data_b = {
+                "pool": {"total": 3, "free": 2, "used": 1, "ports": [
+                    {"port": 5030, "state": "free"},
+                    {"port": 5031, "state": "used"},
+                    {"port": 5032, "state": "free"}]},
+                "leases": [{"port": 5031, "username": "me", "hostname": "PC",
+                            "device_serial": "A"}]}
+            window.on_session_status(ep_b, data_b)
+            QTest.qWait(20)
+            self.assertEqual(worker_b.commands.get_nowait(), ("connect", None, ""))
+            window.on_session_lease(ep_b, 5031)
+            self.assertEqual(state_b.port, 5031)
+            self.assertTrue(state_b.auth)
+            self.assertEqual(state_a.port, 5030)
+            self.assertIs(state_a.worker, worker_a)
+
+            tooltip = window.tray_tooltip_text()
+            self.assertIn("上海 (127.0.0.1) · 端口 5030", tooltip)
+            self.assertIn("深圳 (127.0.0.2) · 端口 5031", tooltip)
+            window.tray_server_menu = team_client.QMenu(window)
+            window.rebuild_tray_server_menu()
+            self.assertEqual(window.tray_server_menu.title(),
+                             "切换服务器（已连接 2 个：5030 / 5031）")
+            actions = window.tray_server_menu.actions()
+            self.assertEqual([action.text() for action in actions],
+                             ["上海（端口 5030）", "深圳（端口 5031）"])
+            self.assertTrue(actions[1].isChecked())
+            self.assertTrue(actions[0].isEnabled())
+
+            window.select_profile(0, auto_connect=True)
+            QTest.qWait(20)
+            self.assertEqual(window.cfg["active"], 0)
+            self.assertIs(state_a.worker, worker_a)
+            self.assertIs(state_b.worker, worker_b)
+            self.assertFalse(worker_a.stop.is_set())
+            self.assertIn("P 5030", window.cmd.text())
+            self.assertIn("端口 5030", window.server_row_widgets[0].server_sub.text())
+            self.assertIn("端口 5031", window.server_row_widgets[1].server_sub.text())
+
+            window.toggle()
+            self.assertTrue(worker_a.stop.is_set())
+            window.on_session_done(ep_a)
+            self.assertIsNone(state_a.worker)
+            self.assertFalse(state_a.auth)
+            self.assertEqual(state_a.port, 0)
+            self.assertIs(state_b.worker, worker_b)
+            self.assertTrue(state_b.auth)
+            self.assertEqual(state_b.port, 5031)
+            self.assertNotIn("5030", window.tray_tooltip_text())
+            self.assertIn("深圳 (127.0.0.2) · 端口 5031", window.tray_tooltip_text())
+        finally:
+            team_client.Worker = original_worker
+            team_client.save_config = original_save
+            team_client.protect_secret = original_protect
+            team_client.unprotect_secret = original_unprotect
             if window is not None:
                 window.closing = True
                 window.hide()
@@ -967,11 +1100,9 @@ class Validation(unittest.TestCase):
             window.tray_server_menu = team_client.QMenu(window)
             window.auth = True
             window.worker = SimpleNamespace(stop=threading.Event())
-            window.connected_index = 0
-            window.connected_endpoint = window.profile_endpoint(window.cfg["servers"][0])
             window.set_port(5030)
             self.assertEqual(tips[-1],
-                             "ADB Team\n服务器：上海测试机 (192.168.5.226)\n端口：5030")
+                             "ADB Team\n上海测试机 (192.168.5.226) · 端口 5030")
             window.rebuild_tray_server_menu()
             self.assertEqual(window.tray_server_menu.title(),
                              "切换服务器（当前端口 5030）")
@@ -983,7 +1114,7 @@ class Validation(unittest.TestCase):
             self.assertTrue(actions[1].isEnabled())
 
             window.set_port(0)
-            self.assertIn("状态：已登录，未分配端口", tips[-1])
+            self.assertIn("已登录，等待端口", tips[-1])
             window.auth = False
             window.worker = None
             window.update_tray_tooltip()
