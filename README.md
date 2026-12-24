@@ -162,8 +162,8 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.34
-git push origin v1.1.34
+git tag v1.1.35
+git push origin v1.1.35
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。
@@ -171,7 +171,7 @@ GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、
 构建完成后，把同一版本同步到 Gitee 更新分支：
 
 ```powershell
-python publish_gitee_assets.py --version 1.1.34 --dist dist
+python publish_gitee_assets.py --version 1.1.35 --dist dist
 ```
 
 ## 开发与构建

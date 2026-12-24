@@ -15,7 +15,7 @@ import paramiko
 from PyQt6.QtTest import QTest
 
 from team_link import (
-    Link, login, NewHost, RequestError, exact, copy_bytes, devices,
+    HostKeyChanged, Link, login, NewHost, RequestError, exact, copy_bytes, devices,
     remote_directory, resolve_service_directory_connection,
 )
 from team_server import TeamServer, LOOPBACK, DEFAULT_PORTS, PortPool, background, bind_port
@@ -1122,6 +1122,59 @@ class Validation(unittest.TestCase):
                 window.deleteLater()
                 app.processEvents()
 
+    def test_changed_host_key_requires_confirmation_and_updates_fingerprint(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import team_client
+        from team_link import CheckKey, HostKeyChanged
+
+        class FakeKey:
+            def asbytes(self):
+                return b"changed-host-key"
+
+            def get_name(self):
+                return "ssh-ed25519"
+
+        with self.assertRaises(HostKeyChanged) as caught:
+            CheckKey("SHA256:old").missing_host_key(None, "host", FakeKey())
+        self.assertEqual(caught.exception.expected, "SHA256:old")
+        self.assertTrue(caught.exception.actual.startswith("SHA256:"))
+
+        app = QApplication.instance() or QApplication([])
+        original_save = team_client.save_config
+        original_confirm = team_client.MainWindow.confirm
+        window = None
+        try:
+            team_client.save_config = lambda *args, **kwargs: None
+            team_client.MainWindow.confirm = lambda self, title, text: True
+            window = team_client.MainWindow(offline=True)
+            window.cfg["servers"] = [{
+                "name": "changed", "host": "127.0.0.1", "ssh_user": "one",
+                "ssh_port": 22, "api_port": 8000, "password": "p1",
+                "save_credentials": True, "fingerprint": "SHA256:old",
+            }]
+            window.cfg["active"] = 0
+            endpoint = window.profile_endpoint(window.cfg["servers"][0])
+            window.cfg["keys"][endpoint] = "SHA256:old"
+            state = window.get_session(endpoint, create=True)
+            state.pending_password = "p1"
+            switched = []
+            window.start_login_for = lambda ep: switched.append(ep)
+            window.on_session_host_changed(endpoint, "SHA256:old", caught.exception.actual)
+            window.on_session_done(endpoint)
+            self.assertEqual(window.cfg["keys"][endpoint], caught.exception.actual)
+            self.assertEqual(window.cfg["servers"][0]["fingerprint"],
+                             caught.exception.actual)
+            self.assertEqual(switched, [endpoint])
+        finally:
+            team_client.save_config = original_save
+            team_client.MainWindow.confirm = original_confirm
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_client_multi_server_sessions_stay_connected(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import queue
@@ -2017,7 +2070,7 @@ class Integration(unittest.TestCase):
         cfg = self.fixture.config("A")
         with self.assertRaises(NewHost):
             login(dict(cfg, fingerprint=""))
-        with self.assertRaises(RequestError):
+        with self.assertRaises(HostKeyChanged):
             login(dict(cfg, fingerprint="wrong"))
         link = self.link("A")
         port = self.ports[0]

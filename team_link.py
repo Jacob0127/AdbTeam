@@ -38,6 +38,15 @@ class NewHost(Exception):
     pass
 
 
+class HostKeyChanged(Exception):
+    """The host presented a key that differs from the trusted fingerprint."""
+
+    def __init__(self, expected, actual):
+        super().__init__("SSH 主机指纹发生变化")
+        self.expected = str(expected or "")
+        self.actual = str(actual or "")
+
+
 def remote_directory(value):
     """Return a shell-safe path, expanding a leading tilde on the server."""
     value = str(value or "~/adb-team").strip()
@@ -146,7 +155,7 @@ class CheckKey(paramiko.MissingHostKeyPolicy):
         if not self.expected:
             raise NewHost(actual)
         if self.expected != actual:
-            raise RequestError("SSH 主机指纹发生变化，已停止登录。请联系管理员核对。")
+            raise HostKeyChanged(self.expected, actual)
 
 
 def login(cfg):

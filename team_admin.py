@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
 
 from admin_auth import require_admin_login
 from team_link import (
-    Link, NewHost, RequestError, ServiceNotFound, TaskError, login, remote_service,
+    HostKeyChanged, Link, NewHost, RequestError, ServiceNotFound, TaskError, login, remote_service,
     remote_autostart, service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
@@ -248,6 +248,8 @@ def service_snapshot(profile):
         ssh = login(cfg)
     except NewHost as exc:
         raise HostKeyConfirmation(str(exc))
+    except HostKeyChanged as exc:
+        raise HostKeyConfirmation(exc.actual)
     try:
         remote = service_status(cfg)
         if remote.get("version") != "3":
@@ -300,6 +302,8 @@ def service_command(profile, action, package_path=None, target_directory=None,
             result = remote_service(cfg, action)
     except NewHost as exc:
         raise HostKeyConfirmation(str(exc))
+    except HostKeyChanged as exc:
+        raise HostKeyConfirmation(exc.actual)
     if action in ("start", "restart") and not result["running"]:
         raise RequestError((result.get("error") or result.get("output")
                             or "启动命令未成功").splitlines()[-1])

@@ -16,7 +16,7 @@ PID_FILE = HERE / "server.pid"
 LOG_FILE = HERE / "server.log"
 STATE_FILE = HERE / "server.json"
 VERSION = "3"
-RELEASE = "1.1.34"
+RELEASE = "1.1.35"
 
 
 def read_pid():

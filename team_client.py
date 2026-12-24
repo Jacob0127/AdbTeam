@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
-from team_link import Link, NewHost, RequestError, TaskError, devices, login
+from team_link import HostKeyChanged, Link, NewHost, RequestError, TaskError, devices, login
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_INTERVAL, DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
@@ -82,6 +82,7 @@ class Signals(QObject):
     note = pyqtSignal(str, str, bool)
     lease = pyqtSignal(str, int)
     host = pyqtSignal(str, str)
+    host_changed = pyqtSignal(str, str, str)
     done = pyqtSignal(str)
     devices = pyqtSignal(str, str, str)
 
@@ -108,6 +109,8 @@ class SessionState:
         self.auth = False
         self.snapshot = {}
         self.new_key = ""
+        self.changed_key = ""
+        self.expected_key = ""
         self.last_error = False
         self.login_succeeded = False
         self.pending_password = ""
@@ -190,6 +193,12 @@ class Worker(threading.Thread):
                     break
                 except NewHost as exc:
                     self.signals.host.emit(self.endpoint, str(exc))
+                    break
+                except HostKeyChanged as exc:
+                    LOG.warning("SSH 主机指纹变化 host=%s expected=%s actual=%s",
+                                self.cfg.get("host"), exc.expected, exc.actual)
+                    self.signals.host_changed.emit(
+                        self.endpoint, exc.expected, exc.actual)
                     break
                 except paramiko.AuthenticationException:
                     LOG.warning("SSH 认证失败 host=%s user=%s",
@@ -572,6 +581,7 @@ class MainWindow(QMainWindow):
         self.bridge.status.connect(self.on_session_status)
         self.bridge.devices.connect(self.on_session_devices)
         self.bridge.host.connect(self.on_session_host)
+        self.bridge.host_changed.connect(self.on_session_host_changed)
         self.bridge.done.connect(self.on_session_done)
         self.pending_login = False
         self.pending_connect_endpoint = ""
@@ -1088,6 +1098,8 @@ class MainWindow(QMainWindow):
             return "恢复端口…"
         if state.auth:
             return "已登录 · 分配端口…" if state.pending else "已登录"
+        if state.changed_key or state.new_key:
+            return "指纹待确认"
         if state.worker is not None:
             return "正在连接…"
         if state.last_error:
@@ -1894,6 +1906,11 @@ class MainWindow(QMainWindow):
         state = self.get_session(endpoint, create=True)
         state.new_key = str(value or "")
 
+    def on_session_host_changed(self, endpoint, expected, actual):
+        state = self.get_session(endpoint, create=True)
+        state.expected_key = str(expected or "")
+        state.changed_key = str(actual or "")
+
     def on_session_note(self, endpoint, msg, error=False):
         state = self.get_session(endpoint, create=True)
         state.note_text = msg
@@ -1946,6 +1963,46 @@ class MainWindow(QMainWindow):
                 save_config(self.cfg, CONFIG)
                 state.note_text = "已取消登录，未保存的 SSH 密码已清空"
                 state.note_error = False
+                state.login_request = LoginRequest()
+                state.auto_connect_after_switch = False
+                if active:
+                    self.apply_active_session()
+            self.style_server_rows()
+            self.update_tray_tooltip()
+            return
+        if state.changed_key:
+            actual, expected = state.changed_key, state.expected_key
+            state.changed_key = ""
+            state.expected_key = ""
+            display = self.tray_server_display(profile) if profile else endpoint
+            msg = (
+                "服务器 %s 的 SSH 主机指纹与本机保存值不一致。\n\n"
+                "保存的指纹：%s\n当前指纹：%s\n\n"
+                "服务器重装、SSH 密钥重新生成或 IP 被更换时会出现此提示。"
+                "请向管理员核对当前指纹。确认更新指纹并继续登录？"
+                % (display or endpoint, expected or "未保存", actual))
+            if self.confirm("确认服务器身份变化", msg):
+                LOG.warning("用户确认更新 SSH 主机指纹 host=%s old=%s new=%s",
+                            endpoint, expected, actual)
+                self.cfg.setdefault("keys", {})[endpoint] = actual
+                if index >= 0:
+                    self.cfg["servers"][index]["fingerprint"] = actual
+                    self.cfg["servers"][index]["password"] = state.pending_password
+                save_config(self.cfg, CONFIG)
+                state.login_request.resume_after_host_confirmation = True
+                state.note_text = "SSH 主机指纹已更新，正在重新连接…"
+                state.note_error = False
+                state.last_error = False
+                self.start_login_for(endpoint)
+            else:
+                LOG.warning("用户取消更新 SSH 主机指纹 host=%s old=%s new=%s",
+                            endpoint, expected, actual)
+                if index >= 0:
+                    self.clear_transient_credentials(index)
+                save_config(self.cfg, CONFIG)
+                state.note_text = "服务器指纹变化未确认，已取消登录"
+                state.note_error = True
+                state.last_error = True
                 state.login_request = LoginRequest()
                 state.auto_connect_after_switch = False
                 if active:
