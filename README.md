@@ -149,7 +149,7 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 
 保存的 SSH 密码和管理端“记住密码”使用 Windows DPAPI 加密，只能由当前 Windows 用户解密；管理员账号本身的校验密码只保存加盐哈希。
 
-客户端日志达到 2 MB 自动轮转，并保留 5 份历史日志。无法定位后台问题时，请提供 `client.log`、`client.log.1` 和 `client-crash.log`。
+客户端日志达到 2 MB 自动轮转，并保留 5 份历史日志。更新检查、更新源选择、分片下载、SHA-256 校验、解压和替换启动都会写入 `client.log`。替换阶段还会写入 `client-update.log`，管理端对应写入 `admin-update.log`。无法定位问题时，请提供 `client.log`、`client.log.1`、`client-crash.log` 和 `client-update.log`。
 
 ## 自动更新
 
@@ -162,8 +162,8 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.32
-git push origin v1.1.32
+git tag v1.1.33
+git push origin v1.1.33
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。
@@ -171,7 +171,7 @@ GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、
 构建完成后，把同一版本同步到 Gitee 更新分支：
 
 ```powershell
-python publish_gitee_assets.py --version 1.1.32 --dist dist
+python publish_gitee_assets.py --version 1.1.33 --dist dist
 ```
 
 ## 开发与构建

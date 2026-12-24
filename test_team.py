@@ -254,9 +254,11 @@ class Validation(unittest.TestCase):
                 return Response(gitee_manifest_text)
             raise AssertionError("Gitee success should not call GitHub")
 
-        release = team_update.check_for_update("team", "1.0.0", gitee_opener)
+        with self.assertLogs("adb-team.client.update", level="INFO") as logs:
+            release = team_update.check_for_update("team", "1.0.0", gitee_opener)
         self.assertEqual(release["version"], "2.0.0")
         self.assertEqual(calls, [team_update.GITEE_MANIFEST_URL])
+        self.assertIn("Gitee 更新检查完成", "\n".join(logs.output))
 
         def fallback_opener(request, timeout=0):
             calls.append(request.full_url)
@@ -332,9 +334,13 @@ class Validation(unittest.TestCase):
             index = part_urls.index(request.full_url)
             return Response(part_payloads[index])
 
-        path = team_update.download_update("team", manifest, opener)
+        with self.assertLogs("adb-team.client.update", level="INFO") as logs:
+            path = team_update.download_update("team", manifest, opener)
         try:
             self.assertEqual(Path(path).read_bytes(), executable)
+            output = "\n".join(logs.output)
+            self.assertIn("更新分片校验通过", output)
+            self.assertIn("更新程序解压并校验通过", output)
         finally:
             Path(path).unlink(missing_ok=True)
 
@@ -395,12 +401,18 @@ class Validation(unittest.TestCase):
         self.assertEqual(icon.read_bytes()[:6], b"\x00\x00\x01\x00\x07\x00")
 
     def test_update_launcher_clears_inherited_pyinstaller_environment(self):
+        import inspect
         import team_update
 
         script = team_update.UPDATE_SCRIPT
         self.assertIn("_MEIPASS", script)
         self.assertIn("PYTHONHOME", script)
         self.assertIn("Start-UpdatedApp", script)
+        self.assertIn("$LogFile", script)
+        source = inspect.getsource(team_update.launch_installer)
+        self.assertIn("client-update.log", source)
+        self.assertIn("admin-update.log", source)
+        self.assertIn("-LogFile", source)
 
     def test_client_login_failure_keeps_specific_error(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

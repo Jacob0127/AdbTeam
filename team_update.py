@@ -1,6 +1,7 @@
 """Signed-channel update checks and Windows in-place replacement."""
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -31,6 +32,7 @@ ASSET_NAMES = {
 MAX_MANIFEST_SIZE = 256 * 1024
 MAX_ASSET_SIZE = 300 * 1024 * 1024
 HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+LOG = logging.getLogger("adb-team.client.update")
 
 
 class UpdateError(Exception):
@@ -144,30 +146,40 @@ def normalize_manifest(data):
 
 
 def fetch_manifest(opener=urllib.request.urlopen, url=MANIFEST_URL):
+    LOG.info("请求更新清单 url=%s", url)
     request = urllib.request.Request(
         url, headers={"Accept": "application/json", "User-Agent": "AdbTeam-Updater"})
     try:
         with opener(request, timeout=20) as response:
             raw = response.read(MAX_MANIFEST_SIZE + 1)
     except Exception as exc:
+        LOG.warning("更新清单请求失败 url=%s error=%s: %s",
+                    url, type(exc).__name__, exc)
         raise UpdateError("无法连接更新服务器：%s" % exc)
     if len(raw) > MAX_MANIFEST_SIZE:
         raise UpdateError("更新清单异常过大")
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError):
+        LOG.warning("更新清单解析失败 url=%s bytes=%s", url, len(raw))
         raise UpdateError("更新服务器返回了无效清单")
-    return normalize_manifest(data)
+    result = normalize_manifest(data)
+    LOG.info("更新清单有效 url=%s version=%s assets=%s",
+             url, result["version"], ",".join(sorted(result["assets"])))
+    return result
 
 
 def latest_tag(url=LATEST_RELEASE_URL, opener=urllib.request.urlopen):
     """Resolve the latest tag without relying on GitHub's stale latest/download alias."""
+    LOG.info("解析 GitHub 最新标签 url=%s", url)
     request = urllib.request.Request(
         url, headers={"Accept": "text/html", "User-Agent": "AdbTeam-Updater"})
     try:
         with opener(request, timeout=20) as response:
             html = response.read(2 * 1024 * 1024).decode("utf-8", "replace")
     except Exception as exc:
+        LOG.warning("解析最新标签失败 url=%s error=%s: %s",
+                    url, type(exc).__name__, exc)
         raise UpdateError("无法解析最新发布版本：%s" % exc)
     # GitHub redirects /releases/latest to the tag page. The tag can appear
     # in either the visible path or the page's embedded JSON.
@@ -178,32 +190,43 @@ def latest_tag(url=LATEST_RELEASE_URL, opener=urllib.request.urlopen):
         match = re.search(r"[\"']tagName[\"']\s*:\s*[\"'](?P<tag>[A-Za-z0-9._-]+)", html)
     if not match:
         raise UpdateError("无法识别的 GitHub 最新发布页")
-    return match.group("tag")
+    tag = match.group("tag")
+    LOG.info("GitHub 最新标签 tag=%s", tag)
+    return tag
 
 
 def check_for_update(app, current_version, opener=urllib.request.urlopen):
     if app not in ASSET_NAMES:
         raise ValueError("unknown application")
+    LOG.info("开始检查更新 app=%s current=%s primary=gitee", app, current_version)
     try:
         release = fetch_manifest(opener=opener, url=GITEE_MANIFEST_URL)
-        return release if is_newer(release["version"], current_version) else None
-    except UpdateError:
-        pass
+        newer = is_newer(release["version"], current_version)
+        LOG.info("Gitee 更新检查完成 version=%s newer=%s", release["version"], newer)
+        return release if newer else None
+    except UpdateError as exc:
+        LOG.warning("Gitee 更新源不可用，回退 GitHub：%s", exc)
     try:
         tag = latest_tag(opener=opener)
         url = "https://github.com/%s/releases/download/%s/update.json" % (
             REPOSITORY, urllib.parse.quote(tag, safe=""))
         release = fetch_manifest(opener=opener, url=url)
-    except UpdateError:
+    except UpdateError as exc:
+        LOG.warning("GitHub 标签检查失败，尝试 latest/download：%s", exc)
         # Keep working if GitHub changes the release page markup.
         release = fetch_manifest(opener=opener)
-    return release if is_newer(release["version"], current_version) else None
+    newer = is_newer(release["version"], current_version)
+    LOG.info("GitHub 更新检查完成 version=%s newer=%s", release["version"], newer)
+    return release if newer else None
 
 
 def download_update(app, release, opener=urllib.request.urlopen, progress=None):
     asset = release["assets"].get(ASSET_NAMES[app])
     if not asset:
         raise UpdateError("更新清单中没有对应的程序")
+    LOG.info("开始下载更新 app=%s version=%s url=%s size=%s parts=%s archive=%s",
+             app, release["version"], asset.get("url"), asset["size"],
+             len(asset.get("parts") or []), bool(asset.get("archive_member")))
     folder = Path(tempfile.mkdtemp(prefix="adb-team-update-"))
     destination = folder / ASSET_NAMES[app]
     part = destination.with_suffix(destination.suffix + ".part")
@@ -218,6 +241,8 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
                 "size": asset["archive_size"]}]
             with archive_path.open("wb") as handle:
                 for part_info in parts:
+                    LOG.info("下载更新分片 url=%s expected_size=%s",
+                             part_info["url"], part_info["size"])
                     request = urllib.request.Request(
                         part_info["url"], headers={"User-Agent": "AdbTeam-Updater"})
                     part_digest = hashlib.sha256()
@@ -243,10 +268,14 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
                         raise UpdateError("更新文件分片大小校验失败")
                     if part_digest.hexdigest() != part_info["sha256"]:
                         raise UpdateError("更新文件分片 SHA-256 校验失败")
+                    LOG.info("更新分片校验通过 url=%s bytes=%s",
+                             part_info["url"], part_received)
             if received != asset["archive_size"]:
                 raise UpdateError("更新压缩包大小校验失败")
             if digest.hexdigest() != asset["archive_sha256"]:
                 raise UpdateError("更新压缩包 SHA-256 校验失败")
+            LOG.info("更新压缩包校验通过 bytes=%s sha256=%s",
+                     received, asset["archive_sha256"])
             with zipfile.ZipFile(archive_path) as archive:
                 member = archive.getinfo(archive_member)
                 if member.file_size != asset["size"]:
@@ -267,6 +296,8 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
                     raise UpdateError("更新程序大小校验失败")
                 if inner_digest.hexdigest() != asset["sha256"]:
                     raise UpdateError("更新程序 SHA-256 校验失败")
+            LOG.info("更新程序解压并校验通过 file=%s bytes=%s sha256=%s",
+                     archive_member, inner_received, asset["sha256"])
         else:
             request = urllib.request.Request(
                 asset["url"], headers={"User-Agent": "AdbTeam-Updater"})
@@ -291,13 +322,18 @@ def download_update(app, release, opener=urllib.request.urlopen, progress=None):
                 raise UpdateError("更新文件大小校验失败")
             if digest.hexdigest() != asset["sha256"]:
                 raise UpdateError("更新文件 SHA-256 校验失败")
+            LOG.info("更新文件校验通过 file=%s bytes=%s sha256=%s",
+                     ASSET_NAMES[app], received, asset["sha256"])
         os.replace(part, destination)
+        LOG.info("更新文件准备完成 path=%s", destination)
         if progress:
             progress(100)
         return str(destination)
     except UpdateError:
+        LOG.exception("下载或校验更新失败 app=%s version=%s", app, release["version"])
         raise
     except Exception as exc:
+        LOG.exception("下载更新发生异常 app=%s version=%s", app, release["version"])
         raise UpdateError("下载更新失败：%s" % exc)
     finally:
         try:
@@ -311,10 +347,13 @@ UPDATE_SCRIPT = r'''param(
     [Parameter(Mandatory=$true)][string]$Target,
     [Parameter(Mandatory=$true)][string]$Source,
     [Parameter(Mandatory=$true)][int]$ProcessId,
-    [string]$RunArguments = ""
+    [string]$RunArguments = "",
+    [string]$LogFile = ""
 )
 $ErrorActionPreference = "Stop"
-$log = Join-Path $PSScriptRoot "update.log"
+if ($LogFile) { $log = $LogFile } else { $log = Join-Path $PSScriptRoot "update.log" }
+$logDir = Split-Path $log -Parent
+if ($logDir) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 function Write-Log([string]$Message) {
     "$(Get-Date -Format o) $Message" | Add-Content -LiteralPath $log -Encoding UTF8
 }
@@ -392,6 +431,9 @@ def launch_installer(source, target=None, background=False):
         raise UpdateError("更新文件不存在")
     if not target.is_file():
         raise UpdateError("当前程序路径不存在")
+    log_file = Path.home() / ".adb-team" / "logs" / (
+        "admin-update.log" if "Admin" in target.name else "client-update.log")
+    log_file.parent.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.gettempdir()) / "adb-team-updater"
     workdir.mkdir(parents=True, exist_ok=True)
     script = workdir / "install-update.ps1"
@@ -401,11 +443,16 @@ def launch_installer(source, target=None, background=False):
         "-WindowStyle", "Hidden", "-File", str(script), "-Target", str(target),
         "-Source", str(source), "-ProcessId", str(os.getpid()),
         "-RunArguments", "--background" if background else "",
+        "-LogFile", str(log_file),
     ]
     try:
-        subprocess.Popen(arguments, close_fds=True,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        LOG.info("启动更新替换程序 source=%s target=%s helper_log=%s background=%s",
+                 source, target, log_file, background)
+        process = subprocess.Popen(arguments, close_fds=True,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        LOG.info("更新替换程序已启动 pid=%s", process.pid)
     except Exception as exc:
+        LOG.exception("无法启动更新替换程序 source=%s target=%s", source, target)
         raise UpdateError("无法启动更新程序：%s" % exc)
 
 
@@ -430,15 +477,20 @@ class UpdateChecker(QObject):
         if self.busy:
             return
         self.busy = True
+        LOG.info("更新检查线程启动 app=%s current=%s", self.app, self.current_version)
 
         def run():
             try:
                 release = check_for_update(self.app, self.current_version)
                 if release:
+                    LOG.info("发现新版本 app=%s version=%s", self.app, release["version"])
                     self.signals.available.emit(release)
                 else:
+                    LOG.info("当前已是最新版本 app=%s version=%s",
+                             self.app, self.current_version)
                     self.signals.up_to_date.emit(self.current_version)
             except Exception as exc:
+                LOG.exception("更新检查失败 app=%s current=%s", self.app, self.current_version)
                 self.signals.failed.emit(str(exc))
             finally:
                 self.busy = False
@@ -449,6 +501,7 @@ class UpdateChecker(QObject):
         if self.downloading:
             return
         self.downloading = True
+        LOG.info("更新下载线程启动 app=%s version=%s", self.app, release.get("version"))
 
         def run():
             try:
@@ -456,6 +509,8 @@ class UpdateChecker(QObject):
                     self.app, release, progress=self.signals.progress.emit)
                 self.signals.downloaded.emit(path)
             except Exception as exc:
+                LOG.exception("更新下载线程失败 app=%s version=%s",
+                              self.app, release.get("version"))
                 self.signals.failed.emit(str(exc))
             finally:
                 self.downloading = False

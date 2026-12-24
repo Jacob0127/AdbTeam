@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "更新程序新增 Gitee 更新镜像，并保留 GitHub 自动回退，没有 VPN 的同事也能检查并下载更新。更新后会显示 1.1.32。"
+          $notes = "新增完整的更新日志，记录 Gitee/GitHub 源选择、清单结果、分片下载、SHA-256 校验、ZIP 解压、替换程序和重启过程；替换阶段日志保存到 client-update.log。更新后会显示 1.1.33。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
