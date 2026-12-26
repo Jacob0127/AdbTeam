@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -118,6 +119,63 @@ class RemoteServerStatus:
         return "；".join("%s：%s" % (SOURCE_LABELS.get(check.source, check.source),
                                      check.error)
                           for check in self.sources if check.error)
+
+
+@dataclasses.dataclass(frozen=True)
+class VerifiedPackageSummary:
+    """Immutable result of a completed package RELEASE verification."""
+    version: str
+    sha256: str
+    size: int
+
+
+class VerifiedPackageCache:
+    """Remember only verified public release summaries, never package bytes or URLs.
+
+    Metadata is resolved and checked on every status pass. A source, version,
+    size, or SHA-256 change misses the cache and downloads the new candidate.
+    Explicit forced verification bypasses lookup so every byte is checked again.
+    """
+
+    def __init__(self, max_entries=32):
+        if not 1 <= int(max_entries) <= 1024:
+            raise ValueError("package summary cache size is invalid")
+        self.max_entries = int(max_entries)
+        self._entries = OrderedDict()
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def key(release):
+        if not isinstance(release, ServerRelease):
+            raise TypeError("cache key requires a ServerRelease")
+        return (release.source, release.version, int(release.size or 0),
+                _normalize_hash(release.sha256))
+
+    def lookup(self, release):
+        key = self.key(release)
+        with self._lock:
+            summary = self._entries.get(key)
+            if summary is not None:
+                self._entries.move_to_end(key)
+            return summary
+
+    def store(self, release):
+        key = self.key(release)
+        summary = VerifiedPackageSummary(key[1], key[3], key[2])
+        with self._lock:
+            self._entries[key] = summary
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+        return summary
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._entries)
 
 
 def normalize_version(value):
@@ -723,7 +781,8 @@ def cleanup_server_package(package_path, info):
 
 
 def _probe_release_source(source, opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
-                          download_timeout=STATUS_DOWNLOAD_TIMEOUT):
+                          download_timeout=STATUS_DOWNLOAD_TIMEOUT,
+                          verification_cache=None, force_verification=False):
     """Resolve, download, verify, and discard one public server package."""
     if source == "gitee":
         release = resolve_gitee_release(opener=opener, timeout=metadata_timeout)
@@ -731,16 +790,26 @@ def _probe_release_source(source, opener=None, metadata_timeout=STATUS_METADATA_
         release = resolve_github_release(opener=opener, timeout=metadata_timeout)
     else:
         raise ServerUpdateError("未知的服务端状态来源")
+    if verification_cache is not None and not force_verification:
+        summary = verification_cache.lookup(release)
+        if summary is not None:
+            LOG.info("服务端包摘要已完成真实校验，复用摘要记录 source=%s version=%s size=%s sha256=%s",
+                     source, summary.version, summary.size, summary.sha256)
+            return dataclasses.replace(release, version=summary.version,
+                                       sha256=summary.sha256, size=summary.size)
     package = None
     info = {}
     try:
         package, info = download_server_release(
             release, opener=opener, timeout=download_timeout)
         actual = verify_release_version(info.get("release"), release.version)
-        return dataclasses.replace(
+        verified = dataclasses.replace(
             release, version=actual,
             sha256=_normalize_hash(info.get("sha256") or release.sha256),
             size=int(info.get("size") or release.size or 0))
+        if verification_cache is not None:
+            verification_cache.store(verified)
+        return verified
     finally:
         if package is not None:
             cleanup_server_package(package, info)
@@ -754,7 +823,8 @@ def _check_error_text(exc):
 
 
 def resolve_server_status(opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
-                          download_timeout=STATUS_DOWNLOAD_TIMEOUT):
+                          download_timeout=STATUS_DOWNLOAD_TIMEOUT, verification_cache=None,
+                          force_verification=False):
     """Check Gitee and GitHub in parallel and verify each real package RELEASE.
 
     A source only counts when its manifest/API record, size, SHA-256, safe ZIP
@@ -767,9 +837,11 @@ def resolve_server_status(opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
                             thread_name_prefix="adb-team-status") as executor:
         jobs = {
             executor.submit(_probe_release_source, "gitee", opener,
-                            metadata_timeout, download_timeout): (0, "gitee"),
+                            metadata_timeout, download_timeout, verification_cache,
+                            force_verification): (0, "gitee"),
             executor.submit(_probe_release_source, "github", opener,
-                            metadata_timeout, download_timeout): (1, "github"),
+                            metadata_timeout, download_timeout, verification_cache,
+                            force_verification): (1, "github"),
         }
         for future in as_completed(jobs):
             position, source = jobs[future]
@@ -801,16 +873,21 @@ def resolve_server_status(opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
 class RemoteServerStatusCache:
     """Thread-safe, expiring cache that runs remote verification off the GUI thread."""
 
-    def __init__(self, resolver=None, ttl=DEFAULT_STATUS_CACHE_TTL, clock=time.monotonic):
+    def __init__(self, resolver=None, ttl=DEFAULT_STATUS_CACHE_TTL, clock=time.monotonic,
+                 opener=None, verification_cache=None):
+        self._default_resolver = resolver is None or resolver is resolve_server_status
         self.resolver = resolver or resolve_server_status
         self.ttl = max(0.0, float(ttl))
         self.clock = clock
+        self.opener = opener
+        self.verification_cache = verification_cache or VerifiedPackageCache()
         self._lock = threading.RLock()
         self._listeners = []
         self._value = None
         self._stored_at = None
         self._refreshing = False
         self._rerun = False
+        self._rerun_force = False
 
     def add_listener(self, callback):
         with self._lock:
@@ -849,13 +926,14 @@ class RemoteServerStatusCache:
             if self._refreshing:
                 if force:
                     self._rerun = True
+                    self._rerun_force = True
                 return False
             self._refreshing = True
             # Never keep an old "latest" visible while a replacement is pending.
             self._value = None
             self._stored_at = None
             thread = threading.Thread(
-                target=self._run, name="adb-team-remote-status", daemon=True)
+                target=self._run, args=(bool(force),), name="adb-team-remote-status", daemon=True)
         try:
             thread.start()
         except Exception:
@@ -864,10 +942,17 @@ class RemoteServerStatusCache:
             raise
         return True
 
-    def _run(self):
+    def _resolve_for_pass(self, force):
+        if self._default_resolver:
+            return resolve_server_status(opener=self.opener,
+                                         verification_cache=self.verification_cache,
+                                         force_verification=bool(force))
+        return self.resolver()
+
+    def _run(self, force=False):
         while True:
             try:
-                result = self.resolver()
+                result = self._resolve_for_pass(force)
                 if not isinstance(result, RemoteServerStatus):
                     raise TypeError("服务端状态解析器返回值无效")
             except Exception as exc:
@@ -883,6 +968,8 @@ class RemoteServerStatusCache:
                 listeners = list(self._listeners)
                 rerun = self._rerun
                 self._rerun = False
+                rerun_force = self._rerun_force
+                self._rerun_force = False
                 if not rerun:
                     self._refreshing = False
                 else:
@@ -896,6 +983,7 @@ class RemoteServerStatusCache:
                     LOG.exception("服务端状态监听器执行失败")
             if not rerun:
                 return
+            force = rerun_force
 
 
 def _move_to_output(package_path, output):

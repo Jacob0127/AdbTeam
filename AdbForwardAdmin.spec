@@ -10,10 +10,15 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['PyQt6.QtPdf', 'PyQt6.QtPdfWidgets'],
     noarchive=False,
     optimize=0,
 )
+
+# Keep the independent admin build equally small without removing Qt's
+# software OpenGL fallback or any required platform/image plugin.
+a.binaries = [entry for entry in a.binaries
+              if not entry[0].replace('\\', '/').lower().endswith(('qt6pdf.dll', '/qpdf.dll'))]
 pyz = PYZ(a.pure)
 
 exe = EXE(

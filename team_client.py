@@ -136,6 +136,14 @@ class SessionState:
 class Worker(threading.Thread):
     """Perform one login/forward attempt, then exit or stay as the active session."""
 
+    # With no live control channel there is no framed message to poll. Wait on
+    # the command queue instead, bounding cancellation latency without turning
+    # an idle thread into a polling loop. A live control channel keeps the
+    # short non-blocking recv_ready cadence because queue.Queue cannot wait on
+    # a socket and commands at the same time without another resident thread.
+    ACTIVE_CONTROL_POLL_SECONDS = 0.25
+    _STOP_WAKE = object()
+
     def __init__(self, cfg, signals, generation=0, resume=None):
         super().__init__(daemon=True)
         self.cfg = cfg
@@ -144,10 +152,24 @@ class Worker(threading.Thread):
         self.endpoint = str(cfg.get("session_endpoint") or
                             "%s:%s" % (cfg.get("host", ""), cfg.get("ssh_port", 22)))
         self.commands = queue.Queue()
-        self.stop = threading.Event()
+        self.stop = self._cancellable_event()
         self.resume = dict(resume) if isinstance(resume, dict) else None
         self.serial = str(self.resume.get("serial") or "") if self.resume else ""
         self.restored = False
+
+    def _cancellable_event(self):
+        """Event that queues a wake token so a blocked cycle observes stop at once."""
+        event = threading.Event()
+        original_set = event.set
+
+        def set_and_wake():
+            was_set = event.is_set()
+            original_set()
+            if not was_set:
+                self.commands.put((self._STOP_WAKE, None, ""))
+
+        event.set = set_and_wake
+        return event
 
     def error(self, text):
         LOG.warning("后台提示：%s", text)
@@ -183,15 +205,23 @@ class Worker(threading.Thread):
     def cycle(self, link):
         next_status = time.monotonic() + 3
         while not self.stop.is_set():
-            if time.monotonic() >= next_status:
+            now = time.monotonic()
+            if now >= next_status:
                 # A status request is also the service-liveness check. Its error
                 # escapes cycle so an originally leased session enters recovery.
                 self.signals.status.emit(self.endpoint, link.status())
                 next_status = time.monotonic() + 3
-            link.tick(self.serial, self.error)
+            control_active = getattr(link, "control", None) is not None
+            if control_active:
+                link.tick(self.serial, self.error)
+            wait_seconds = max(0.01, next_status - time.monotonic())
+            if control_active:
+                wait_seconds = min(self.ACTIVE_CONTROL_POLL_SECONDS, wait_seconds)
             try:
-                command, port, expected = self.commands.get(timeout=0.25)
+                command, port, expected = self.commands.get(timeout=wait_seconds)
             except queue.Empty:
+                continue
+            if command is self._STOP_WAKE:
                 continue
             next_status = 0
             if command == "release":

@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "服务端状态与更新默认以公开远端最新为准：管理端服务状态在后台同时核对 Gitee 与 GitHub 的最新可校验服务端包，按真实包内 RELEASE 择优并显示已装版本、最新或可更新目标；双源失败显示远端未知，不会用本地 zip、旧缓存或客户端版本误标最新。服务端更新保持数值版本更高者优先、同版优先 Gitee、单源失败回退另一源，本地离线包仅显式启用。完整更新日志继续写入 client.log 和 client-update.log。更新后会显示 $version。"
+          $notes = "ADB Team $version：本地每日 02:00–04:00 自动检查一次，默认 60 秒可配置倒计时，可立即更新或明天再提醒；意外断联后单 QTimer 按 3/6/12/24/30/30 秒上限与 ±15% 抖动恢复原租约，服务重启后在安全边界内回原端口或重新分配。服务端状态仍按两源真实包择优；轻量化去除无 control 空 tick、改端口池为截止时间/事件唤醒、复用已验证摘要并裁剪未用 QtPdf，保留 OpenGL 后备、实时转发、校验与重连语义。完整验证与资源边界见仓库 LIGHTWEIGHT_AB.md。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

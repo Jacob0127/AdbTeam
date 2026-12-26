@@ -103,16 +103,18 @@ python3 team_server.py \
 
 服务状态表直接以 IP 地址标识服务器，不重复显示服务器名称；所有列均可拖动表头边界调整宽度。管理端“服务版本”列显示的是 **SSH 读到的当前已安装版本** 与 **公开远端最新可校验服务版本** 的比较结果，不再以本地 zip、管理端 `APP_VERSION` 或曾经下载过的包充当“最新”。正常情况下启动后立即在后台核对，之后每 60 秒检查缓存是否到期，成功结果最多使用 5 分钟；点击“刷新状态”会绕过缓存强制重查。核对和下载校验都在守护线程中执行，不阻塞界面、服务器在线状态返回或 SSH 检查。
 
+v1.1.38 起，管理端每次过期刷新仍请求两源元数据，但只有 source、version、size 或 SHA-256 变化、缺少摘要记录或用户强制刷新时才重新下载整包。缓存只记已验证的不可变摘要，不保存 zip、可执行内容、URL 或令牌；元数据失败也不会显示旧“最新”。
+
 服务版本列的行为如下；鼠标悬停可看到已安装版本、采用的远端来源、两源各自结果或失败原因：
 
 | 已安装与远端关系 | 服务版本列示例 | 颜色/含义 |
 |---|---|---|
 | 正在后台核对且当前缓存为空 | `v1.1.35 · 正在核对远端…` | 灰蓝；核对完成前绝不显示“最新” |
-| 已安装等于远端最新 | `v1.1.37 · 最新` | 绿色；只有数值比较相等才标记“最新” |
-| 已安装低于远端最新 | `v1.1.35 · 可更新至 v1.1.37` | 琥珀色；“可更新”指标只统计此类明确低于远端的服务器 |
-| 已安装高于当前远端最新 | `v1.1.38 · 高于远端 v1.1.37` | 蓝色；明确提示领先，不标记“可更新”或“最新” |
+| 已安装等于远端最新 | `v1.1.38 · 最新` | 绿色；只有数值比较相等才标记“最新” |
+| 已安装低于远端最新 | `v1.1.35 · 可更新至 v1.1.38` | 琥珀色；“可更新”指标只统计此类明确低于远端的服务器 |
+| 已安装高于当前远端最新 | `v1.1.39 · 高于远端 v1.1.38` | 蓝色；明确提示领先，不标记“可更新”或“最新” |
 | 两个远端来源都失败、尚未核对或缓存到期 | `v1.1.35 · 远端未知` | 橙色；提示远端未知/无法获取，不可误标“最新” |
-| SSH 未上报或无法解析已安装版本 | `已装版本未上报 · 远端 v1.1.37` | 灰蓝；明确说明无法比较，不推断旧版可更新 |
+| SSH 未上报或无法解析已安装版本 | `已装版本未上报 · 远端 v1.1.38` | 灰蓝；明确说明无法比较，不推断旧版可更新 |
 
 “远端最新服务版本”由 `team_server_update.resolve_server_status()` 在后台同时核对 Gitee 与 GitHub 的最新可校验发布：每个来源都必须通过清单/API 的受信任地址、大小和 SHA-256 校验，下载到的真实 `adb-team-server.zip` 还必须通过 ZIP 结构、安全边界及包内 `team_service.py` 的 `RELEASE` 校验。两源都校验通过时取数值版本更高者，同版本固定优先 Gitee；单源失败采用另一源已校验结果；双源都失败则明确显示未知。状态检查使用独立的较短超时（元数据 8 秒、包 15 秒，两源并行），失败或过期不会沿用旧“最新”。该比较始终代表公开远端事实，`server_update_source` 的 `local`/`gitee`/`github`/`url` 配置只控制“更新服务端”选用哪个包，不会把本地旧包或旧缓存带入状态列。
 
@@ -146,14 +148,14 @@ python3 team_server.py \
 }
 ```
 
-指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version`（或 CLI `--version`）可填期望版本（如 `1.1.37`）；填写后会同时核对所选更新源版本和压缩包内 `team_service.py` 的 `RELEASE`，任何不一致都会中止更新。
+指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version`（或 CLI `--version`）可填期望版本（如 `1.1.38`）；填写后会同时核对所选更新源版本和压缩包内 `team_service.py` 的 `RELEASE`，任何不一致都会中止更新。
 
 也可以用源码命令行完成同样的流程。以下命令只下载并校验，不连接服务器：
 
 ```powershell
 python team_server_update.py --source auto
 python team_server_update.py --source gitee --output dist\adb-team-server.zip
-python team_server_update.py --source local --version 1.1.37
+python team_server_update.py --source local --version 1.1.38
 ```
 
 加上 `--apply` 会读取 `~/.adb-team/admin.json` 并用 SSH 更新其中的服务器；`--server` 可按名称或主机地址筛选，可重复：
@@ -179,7 +181,7 @@ GitHub/Gitee API 的匿名额度不足或需要私有仓库权限时，可分别
 - 下载先写入临时 `.part`，完成上述校验并从 `team_service.py` 提取 `RELEASE` 后才替换临时目标；来源版本、GitHub 标签或用户期望版本不一致即失败。临时文件在完成后清理。
 - 远端替换前使用服务目录中的 `.adb-team-update.lock` 独占锁，另一个更新进程会直接失败。旧文件先复制到唯一备份目录，再逐文件 `os.replace`；停止、替换或新服务启动/健康检查失败时恢复旧文件并重新启动旧服务。更新期间正在运行的转发会短暂中断。
 
-排障时先看确认框或服务版本工具提示显示的来源和版本：`无法连接 Gitee/GitHub` 通常是管理端机器的 DNS、代理或 TLS 证书问题；`HTTP 403` 通常是 GitHub 匿名 API 限额，设置 `GITHUB_TOKEN` 后重试；`SHA-256/大小校验失败` 表示响应不完整或发布文件发生变化，旧服务不会被覆盖；`已有另一个服务端更新正在进行` 表示同一服务目录已有更新进程。两个远端来源都失败时，服务版本列显示“远端未知”，不会把已安装的 v1.1.35、管理端版本或本地旧 zip 标成“最新”。应用清单缺失 `server_package` 时，需要先运行新版发布脚本，或改用当前已发布的 v1.1.37。失败后用 `python3 team_service.py status` 检查服务；保留的 `.adb-team-backup-*` 目录就是更新前文件。
+排障时先看确认框或服务版本工具提示显示的来源和版本：`无法连接 Gitee/GitHub` 通常是管理端机器的 DNS、代理或 TLS 证书问题；`HTTP 403` 通常是 GitHub 匿名 API 限额，设置 `GITHUB_TOKEN` 后重试；`SHA-256/大小校验失败` 表示响应不完整或发布文件发生变化，旧服务不会被覆盖；`已有另一个服务端更新正在进行` 表示同一服务目录已有更新进程。两个远端来源都失败时，服务版本列显示“远端未知”，不会把已安装的 v1.1.35、管理端版本或本地旧 zip 标成“最新”。应用清单缺失 `server_package` 时，需要先运行新版发布脚本，或改用当前已发布的 v1.1.38。失败后用 `python3 team_service.py status` 检查服务；保留的 `.adb-team-backup-*` 目录就是更新前文件。
 
 基线代码行号、修复设计及本机验证记录见 `REMOTE_SERVER_UPDATE.md`。
 
@@ -266,8 +268,8 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.37
-git push origin v1.1.37
+git tag v1.1.38
+git push origin v1.1.38
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。`release_manifest.py` 会把 `adb-team-server.zip` 的地址、大小和 SHA-256 写入 `server_package`，供管理端直接校验下载。
@@ -275,8 +277,12 @@ GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、
 构建完成后，把同一版本同步到 Gitee 更新分支；`publish_gitee_assets.py` 同样会写入服务端包校验信息：
 
 ```powershell
-python publish_gitee_assets.py --version 1.1.37 --dist dist
+python publish_gitee_assets.py --version 1.1.38 --dist dist
 ```
+
+## 轻量化与资源边界
+
+v1.1.38 保留全部自动更新、重连和安全/转发语义，同时做有测量的轻量化：没有 live control 时 Worker 不再空 tick，阻塞等待下一次 3 秒状态刷新，命令与取消立即唤醒；端口池和管理监听按最近截止时间/事件等待，不再固定高频轮询；管理端状态过期只刷新元数据并复用没有变化的已验证摘要，强制刷新仍完整下载校验；独立 EXE 只裁剪未使用的 QtPdf DLL 与 PDF image-format 插件，保留 `opengl32sw.dll` 等平台后备。没有新增常驻线程；服务端为事件唤醒增加两对回环 UDP socket 的固定句柄成本。整进程 CPU 在低于 Windows 计时脉冲或受桌面注入影响时不会伪报精确收益，完整前后数字、范围、限制、暂缓项与复现方法见 [LIGHTWEIGHT_AB.md](LIGHTWEIGHT_AB.md)。
 
 ## 开发与构建
 

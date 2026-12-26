@@ -10,10 +10,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['PyQt6.QtPdf', 'PyQt6.QtPdfWidgets'],
     noarchive=False,
     optimize=0,
 )
+
+# PyInstaller's PyQt6 hook collects optional QtGui image-format helpers even
+# when no Pdf binding is imported.  Our UI uses PNG/icons only; remove QtPdf
+# and its JPEG-free PDF image plugin while keeping every platform/OpenGL
+# backend and QtGui's other image formats.
+a.binaries = [entry for entry in a.binaries
+              if not entry[0].replace('\\', '/').lower().endswith(('qt6pdf.dll', '/qpdf.dll'))]
 pyz = PYZ(a.pure)
 
 exe = EXE(

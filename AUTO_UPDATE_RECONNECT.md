@@ -2,6 +2,8 @@
 
 本分支基线是已发布的 v1.1.37（提交 0adf39edea52a4643033f5dc5b070e74170bc7eb）。功能分支不修改 version.py，不创建标签、Release 或 Gitee 发布资产。服务端 team_server.py 没有改动：它已有的私有 resume 凭据、端口占用拒绝和服务重启语义足以支撑客户端恢复。
 
+上述是功能开发分支 `0816ebe` 的历史边界。集成分支保留该提交及完整历史，由 v1.1.38 统一发布；集成版同时修改客户端空闲 Worker 和服务端端口池唤醒，功能验收仍以本文的窗口、倒计时、退避、取消和恢复语义为准，资源前后数字见 `LIGHTWEIGHT_AB.md`。
+
 ## 共享自动更新状态机
 
 team_auto_update.py 是 client 和 admin 共用的纯状态/调度层，两个 MainWindow 都通过 team_update.UpdateCoordinator 接入。
@@ -53,7 +55,7 @@ ReconnectScheduler 是每个客户端进程一个对象、一个 single-shot QTi
 ## 资源与可测试性
 
 - 每日调度：每个应用一个长期 single-shot QTimer。无新版本时没有倒计时 timer；只有新版本弹窗存在时才创建 tick/deadline，隐藏后 tick 停止。
-- 重连：每个客户端进程一个 single-shot QTimer；稳定时 inactive，正在尝试时不启动重复 timer，达到上限后清空 entries。新增代码没有 sleep/wait 重试、没有秒级扫描所有 session、没有每会话常驻 reconnect 线程。网络隧道本身仍沿用基线每个已连接 session 一个 Worker；在途恢复 Worker 结束后失败即退出。原 30 ms queue 轮询已改为阻塞的 250 ms queue.get，降低稳定连接时的空转次数。
+- 重连与 Worker：每个客户端进程一个 single-shot QTimer；稳定时 inactive，正在尝试时不启动重复 timer，达到上限后清空 entries。自动调度没有 sleep/wait 重试、没有秒级扫描所有 session、没有每会话常驻 reconnect 线程。网络隧道本身仍沿用每个已连接 session 一个 Worker；在途恢复 Worker 结束后失败即退出。v1.1.38 在 Worker 尚无 live control 时不调用空 tick，直接阻塞到下一次 3 秒 `/status`；用户命令写入队列立即唤醒，`stop.set()` 写入取消令牌立即结束等待。只有真实 control 已连接时才维持 250 ms 的非阻塞 `recv_ready` 轮询，数据仍由独立阻塞转发线程搬运。
 - 正常连接期间不新增网络探测：继续使用原有 5 秒控制 ping 和 3 秒 /status；ReconnectScheduler 只有收到意外中断事件才开始计时。
 - DailyUpdateScheduler 和 ReconnectScheduler 都注入 clock 与 timer_factory；测试用 ManualClock/FakeTimer 手工推进到期时间，不真实睡眠。UpdateDialog 注入 monotonic clock，测试通过推进时钟直接触发归零。
 
@@ -66,7 +68,7 @@ test_features.py 由 test_team.py 导入执行，新增的确定性覆盖包括�
 - 退避名义序列、抖动边界、单 timer 多会话、重复 begin/handle_timer 去重、在途期间不轮询、恢复/取消停表、上限停止；恢复 token 成功、token 消失后同端口、原端口占用后的新分配；客户端主动断开/修改凭据/删除/切换/退出路径；手动接管终止和手动恢复。
 - Integration.test_worker_restore_survives_local_service_restart 在本机关闭并重建 TeamServer 后验证：新 Pool 已丢旧 resume token，Worker 回退普通 attach 后仍取得原端口，服务端只有一个 owner，新 lease token 与旧 token 不同。全部 SSH/端口都在 127.0.0.1 临时实例，不访问外部服务器。
 
-## 本分支实际核验
+## 功能分支历史核验
 
 - 测试环境：Windows PowerShell、Python 3.14.6、PyQt6 6.10.2、Paramiko 5.1.0、PyInstaller 6.22.3，QT_QPA_PLATFORM=offscreen。
 - python test_team.py：91 项，90 项通过，1 项跳过；跳过项仅为需要本机 ADB 与 TEAM_TEST_ADB=1 的既有真实设备用例。新增 23 项 test_features 用例与 1 项本机 TeamServer 重启集成用例均通过。
@@ -76,3 +78,9 @@ test_features.py 由 test_team.py 导入执行，新增的确定性覆盖包括�
 - 清理 _MEIPASS、PYTHONHOME、PYTHONPATH、TCL_LIBRARY、TK_LIBRARY 后运行两个打包 EXE 的 --self-test：均退出 0。自检同时核对通过 UpdateCoordinator 构造了更新按钮。
 
 后续集成 worker 应在统一轻量化改动后重新运行同一测试/构建命令，并以其集成工作树结果为准。
+
+## v1.1.38 集成核验
+
+- 默认自动检查窗口始终为本地 02:00–04:00；60 秒为默认的弹窗倒计时，可配置范围 15–300 秒，只影响提示文字/截止时间，不是自动检查间隔。若用户没有点击“立即更新”，截止时仍只进入原有下载/SHA 校验/安装路径。
+- 重连名义序列仍是 3、6、12、24、30、30 秒，±15% jitter 且最终不超过 30 秒，最多 6 次；稳定、等待、在途、取消、上限、认证/指纹/接管终止和恢复凭据丢失后的原端口/新端口回退语义均保持。只有一个 ReconnectScheduler QTimer，不因轮询产生重复尝试。
+- 完整套件 `python test_team.py` 最终为 103 项：102 项通过，1 项跳过；唯一跳过项仍只在显式 `TEAM_TEST_ADB=1` 且具备本机 ADB 时运行。原 91 项（含 23 项自动更新/重连与真实本机重启集成）全部保留，新增 12 项轻量化回归；两个正式打包 EXE 也在干净环境通过 `--self-test`，具体版本号、大小、摘要、资源 A/B 和发布结果以最终报告及 `LIGHTWEIGHT_AB.md` 为准。

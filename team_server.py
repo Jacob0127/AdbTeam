@@ -150,6 +150,17 @@ def bind_port(port):
         raise
 
 
+def wake_pair():
+    """Two loopback UDP sockets: selectable wakeup without TCP sockets or a thread."""
+    reader = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    reader.bind((LOOPBACK, 0))
+    reader.setblocking(False)
+    writer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    writer.bind((LOOPBACK, 0))
+    writer.setblocking(False)
+    return reader, writer, reader.getsockname()
+
+
 def reject_adb(sock, reason):
     # 即使空闲，端口也由本服务持有，避免 adb 客户端在该端口另起守护进程。
     try:
@@ -194,6 +205,34 @@ class PortPool:
         self.last_scale_up = None
         self.last_scale_down = None
         self.idle_since = time.monotonic()
+        self._wake_reader, self._wake_writer, self._wake_target = wake_pair()
+
+    def _wake(self):
+        try:
+            self._wake_writer.sendto(b"x", self._wake_target)
+        except (BlockingIOError, OSError):
+            pass
+
+    def _drain_wake(self):
+        while True:
+            try:
+                if not self._wake_reader.recv(4096):
+                    return
+            except (BlockingIOError, OSError):
+                return
+
+    def _next_deadline_locked(self, retry_at=None):
+        """Earliest work deadline, or None when only socket/command I/O can wake us."""
+        deadlines = [stream.deadline for stream in self.waiting.values()]
+        # sweep uses a strict > timeout check; wake just after the boundary.
+        deadlines.extend(owner.seen + self.timeout + 0.000001
+                         for owner in self.owners.values())
+        if retry_at is not None:
+            deadlines.append(retry_at)
+        if (self.capacity > self.minimum and self.scale_down_after > 0 and
+                self.usage_percent() < self.scale_down_usage):
+            deadlines.append(self.idle_since + self.scale_down_after)
+        return min(deadlines) if deadlines else None
 
     def active_ports(self):
         return self.ports[:self.capacity]
@@ -229,6 +268,7 @@ class PortPool:
             self.idle_since = self.last_scale_up
             LOG.info("端口池自动扩容 %s -> %s（新增候选 %s）",
                      previous, self.capacity, ",".join(map(str, added)))
+            self._wake()
             return True
 
     def scale_down(self):
@@ -378,6 +418,7 @@ class PortPool:
                 pass
             finally:
                 close_socket(old.control)
+        self._wake()
 
     def _detach(self, owner, reason, detail=""):
         if self.owners.get(owner.port) is not owner:
@@ -395,6 +436,7 @@ class PortPool:
                     self.previous.pop(owner.port, None)
                 if len(self.owners) * 100 < self.capacity * self.scale_down_usage:
                     self.idle_since = time.monotonic()
+                self._wake()
 
     def heartbeat(self, owner, data):
         serial = field(data, "device_serial", 512)
@@ -413,6 +455,7 @@ class PortPool:
     def drop(self, stream):
         with self.lock:
             self._drop_stream(stream)
+            self._wake()
 
     def accept(self, port, listener):
         with self.lock:
@@ -442,6 +485,7 @@ class PortPool:
             if stream is None:
                 raise Rejected("转发请求已过期")
             stream.backend = sock
+            self._wake()
             return stream
 
     def sweep(self):
@@ -462,21 +506,38 @@ class PortPool:
                 self.idle_since = now
 
     def serve(self):
-        retry = time.monotonic() + 3
+        retry_at = None
         while not self.stopping.is_set():
-            listeners = {sock: p for p, sock in self.listeners.items()}
-            if listeners:
-                for sock in select.select(list(listeners), [], [], 0.25)[0]:
+            with self.lock:
+                listeners = {sock: p for p, sock in self.listeners.items()}
+                blocked = any(port not in self.listeners for port in self.active_ports())
+                now = time.monotonic()
+                if blocked and retry_at is None:
+                    retry_at = now + 3
+                elif not blocked:
+                    retry_at = None
+                deadline = self._next_deadline_locked(retry_at)
+            timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+            readers = [self._wake_reader] + list(listeners)
+            try:
+                ready = select.select(readers, [], [], timeout)[0]
+            except (OSError, ValueError):
+                if self.stopping.is_set():
+                    break
+                raise
+            if self._wake_reader in ready:
+                self._drain_wake()
+            for sock in ready:
+                if sock in listeners:
                     self.accept(listeners[sock], sock)
-            else:
-                self.stopping.wait(0.25)
             self.sweep()
-            if time.monotonic() >= retry:
+            if retry_at is not None and time.monotonic() >= retry_at:
                 self.retry_busy_ports()
-                retry = time.monotonic() + 3
+                retry_at = time.monotonic() + 3
 
     def close(self):
         self.stopping.set()
+        self._wake()
         if self.thread:
             self.thread.join()
         with self.lock:
@@ -486,6 +547,11 @@ class PortPool:
             for sock in self.listeners.values():
                 sock.close()
             self.listeners.clear()
+            for sock in (self._wake_reader, self._wake_writer):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
 
 class TeamHandler(BaseHTTPRequestHandler):
@@ -606,11 +672,61 @@ class TeamServer(ThreadingMixIn, HTTPServer):
         self.pool = PortPool(ports, timeout, initial_ports, scale_threshold,
                              scale_step, scale_down_after)
         super().__init__((LOOPBACK, port), TeamHandler)
+        self._serve_stop = threading.Event()
+        self._serve_done = threading.Event()
+        self._serve_wake_reader, self._serve_wake_writer, self._serve_wake_target = wake_pair()
         self.pool.start()
 
+    def _wake_serve(self):
+        try:
+            self._serve_wake_writer.sendto(b"x", self._serve_wake_target)
+        except (BlockingIOError, OSError):
+            pass
+
+    def _drain_serve_wake(self):
+        while True:
+            try:
+                if not self._serve_wake_reader.recv(4096):
+                    return
+            except (BlockingIOError, OSError):
+                return
+
+    def serve_forever(self, poll_interval=0.5):
+        """Wait for management connections without periodic polling."""
+        del poll_interval  # shutdown uses the explicit wake socketpair instead.
+        self._serve_done.clear()
+        try:
+            while not self._serve_stop.is_set():
+                try:
+                    ready = select.select([self, self._serve_wake_reader], [], [])[0]
+                except (OSError, ValueError):
+                    if self._serve_stop.is_set():
+                        break
+                    raise
+                if self._serve_wake_reader in ready:
+                    self._drain_serve_wake()
+                if self in ready and not self._serve_stop.is_set():
+                    self._handle_request_noblock()
+                self.service_actions()
+        finally:
+            self._serve_done.set()
+
+    def shutdown(self):
+        """Stop serve_forever from another thread and wake its blocking select."""
+        self._serve_stop.set()
+        self._wake_serve()
+        self._serve_done.wait()
+
     def server_close(self):
+        self._serve_stop.set()
+        self._wake_serve()
         self.pool.close()
         super().server_close()
+        for sock in (self._serve_wake_reader, self._serve_wake_writer):
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def handle_error(self, request, client_address):
         import sys
