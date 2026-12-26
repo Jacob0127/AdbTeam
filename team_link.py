@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import shlex
 import shutil
 import socket
@@ -261,7 +262,22 @@ def validate_server_package(path):
         raise ValueError("服务端压缩包大小异常")
     try:
         with zipfile.ZipFile(path) as archive:
-            names = set(archive.namelist())
+            entries = archive.infolist()
+            names = [entry.filename for entry in entries]
+            if len(names) != len(set(names)):
+                raise ValueError("服务端压缩包包含重复文件")
+            total = 0
+            for entry in entries:
+                normalized = entry.filename.replace("\\", "/")
+                if (normalized.startswith("/") or ".." in normalized.split("/") or
+                        "\x00" in normalized):
+                    raise ValueError("服务端压缩包包含不安全路径")
+                if entry.flag_bits & 1:
+                    raise ValueError("服务端压缩包包含加密文件")
+                total += entry.file_size
+            if total > 100 * 1024 * 1024:
+                raise ValueError("服务端压缩包解压后过大")
+            names = set(names)
             missing = [name for name in SERVER_PACKAGE_FILES if name not in names]
             if missing:
                 raise ValueError("服务端压缩包缺少：%s" % ", ".join(missing))
@@ -271,23 +287,23 @@ def validate_server_package(path):
                     "服务端压缩包只能包含 team_server.py、team_service.py、"
                     "ai_adb.py 和 README.md；发现其他文件：%s" %
                     ", ".join(unexpected))
-            total = 0
-            for entry in archive.infolist():
-                normalized = entry.filename.replace("\\", "/")
-                if normalized.startswith("/") or ".." in normalized.split("/"):
-                    raise ValueError("服务端压缩包包含不安全路径")
-                total += entry.file_size
-            if total > 100 * 1024 * 1024:
-                raise ValueError("服务端压缩包解压后过大")
             if archive.testzip() is not None:
                 raise ValueError("服务端压缩包已损坏")
-    except zipfile.BadZipFile:
+            release = ""
+            try:
+                source = archive.read("team_service.py").decode("utf8", "replace")
+                match = re.search(r'^RELEASE\s*=\s*["\']([^"\']+)["\']',
+                                  source, re.MULTILINE)
+                release = match.group(1).strip() if match else ""
+            except (KeyError, RuntimeError, NotImplementedError):
+                pass
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError):
         raise ValueError("服务端压缩包格式无效")
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    return {"size": size, "sha256": digest.hexdigest()}
+    return {"size": size, "sha256": digest.hexdigest(), "release": release}
 
 
 REMOTE_UPDATE_PACKAGE = r'''
@@ -297,7 +313,6 @@ import shutil
 import subprocess
 import sys
 import time
-import time
 import zipfile
 from pathlib import Path
 
@@ -306,7 +321,9 @@ root = Path.cwd().resolve()
 archive_path = Path(os.environ["ADB_UPDATE_ZIP"])
 token = "%s-%s" % (int(time.time()), os.getpid())
 stage = root / (".adb-team-update-" + token)
-backup = root / (".adb-team-backup-" + time.strftime("%Y%m%d-%H%M%S"))
+backup = root / (".adb-team-backup-" + token)
+lock_path = root / ".adb-team-update.lock"
+lock_handle = None
 
 def run(*args):
     return subprocess.run(
@@ -318,63 +335,133 @@ def is_running():
     result = run("team_service.py", "status")
     return result.returncode == 0 and result.stdout.strip().lower().startswith("running")
 
-was_running = is_running()
-force_start = os.environ.get("ADB_FORCE_START") == "1"
-try:
-    with zipfile.ZipFile(str(archive_path)) as archive:
-        names = set(archive.namelist())
-        missing = [name for name in required if name not in names]
-        if missing:
-            raise RuntimeError("压缩包缺少文件：%s" % ", ".join(missing))
-        stage.mkdir()
-        for name in required:
-            value = archive.read(name)
-            if len(value) > 100 * 1024 * 1024:
-                raise RuntimeError("压缩包文件过大：%s" % name)
-            (stage / name).write_bytes(value)
-    if was_running:
-        stopped = run("team_service.py", "stop")
-        if stopped.returncode != 0:
-            raise RuntimeError((stopped.stderr or stopped.stdout or "停止旧服务失败").strip())
+def acquire_lock():
+    handle = lock_path.open("a+b")
     try:
-        backup.mkdir()
-        for name in required:
-            target = root / name
-            if target.is_file():
-                shutil.copy2(str(target), str(backup / name))
-        for name in required:
-            temporary = root / (name + ".update")
-            shutil.copy2(str(stage / name), str(temporary))
-            os.replace(str(temporary), str(root / name))
-        if was_running or force_start:
-            started = run("team_service.py", "start")
-            healthy = False
-            for unused in range(10):
-                if started.returncode == 0 and is_running():
-                    healthy = True
-                    break
-                time.sleep(.3)
-            if not healthy:
-                raise RuntimeError((started.stderr or started.stdout or "新服务启动失败").strip())
-    except Exception:
-        for name in required:
-            old = backup / name
-            if old.is_file():
-                shutil.copy2(str(old), str(root / name))
-        if was_running:
-            run("team_service.py", "stop")
-            run("team_service.py", "start")
-        raise
-    print(json.dumps({
-        "running": is_running(), "was_running": was_running,
-        "directory": str(root), "backup": str(backup),
-    }, ensure_ascii=False))
-finally:
+        handle.seek(0)
+        if not handle.read(1):
+            handle.seek(0)
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise RuntimeError("已有另一个服务端更新正在进行，请稍后重试")
+    return handle
+
+def release_lock():
+    if lock_handle is None:
+        return
     try:
-        archive_path.unlink()
+        lock_handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
-    shutil.rmtree(str(stage), ignore_errors=True)
+    lock_handle.close()
+
+try:
+    lock_handle = acquire_lock()
+    was_running = is_running()
+    force_start = os.environ.get("ADB_FORCE_START") == "1"
+    try:
+        with zipfile.ZipFile(str(archive_path)) as archive:
+            entries = archive.infolist()
+            archive_names = [entry.filename for entry in entries]
+            if len(archive_names) != len(set(archive_names)):
+                raise RuntimeError("压缩包包含重复文件")
+            total = 0
+            for entry in entries:
+                normalized = entry.filename.replace("\\", "/")
+                if (normalized.startswith("/") or
+                        ".." in normalized.split("/") or "\x00" in normalized):
+                    raise RuntimeError("压缩包包含不安全路径")
+                if entry.flag_bits & 1:
+                    raise RuntimeError("压缩包包含加密文件")
+                total += entry.file_size
+            if total > 100 * 1024 * 1024:
+                raise RuntimeError("压缩包解压后过大")
+            names = set(archive_names)
+            missing = [name for name in required if name not in names]
+            if missing:
+                raise RuntimeError("压缩包缺少文件：%s" % ", ".join(missing))
+            unexpected = sorted(names - set(required))
+            if unexpected:
+                raise RuntimeError("压缩包包含其他文件：%s" % ", ".join(unexpected))
+            if archive.testzip() is not None:
+                raise RuntimeError("压缩包已损坏")
+            stage.mkdir()
+            for name in required:
+                value = archive.read(name)
+                if len(value) > 100 * 1024 * 1024:
+                    raise RuntimeError("压缩包文件过大：%s" % name)
+                (stage / name).write_bytes(value)
+        if was_running:
+            stopped = run("team_service.py", "stop")
+            if stopped.returncode != 0:
+                raise RuntimeError((stopped.stderr or stopped.stdout or "停止旧服务失败").strip())
+        installing = False
+        try:
+            backup.mkdir()
+            for name in required:
+                target = root / name
+                if target.is_file():
+                    shutil.copy2(str(target), str(backup / name))
+            installing = True
+            for name in required:
+                temporary = root / (name + ".update")
+                shutil.copy2(str(stage / name), str(temporary))
+                os.replace(str(temporary), str(root / name))
+            if was_running or force_start:
+                started = run("team_service.py", "start")
+                healthy = False
+                for unused in range(10):
+                    if started.returncode == 0 and is_running():
+                        healthy = True
+                        break
+                    time.sleep(.3)
+                if not healthy:
+                    raise RuntimeError((started.stderr or started.stdout or "新服务启动失败").strip())
+        except Exception:
+            if installing:
+                for name in required:
+                    old = backup / name
+                    target = root / name
+                    if old.is_file():
+                        temporary = root / (name + ".restore")
+                        shutil.copy2(str(old), str(temporary))
+                        os.replace(str(temporary), str(target))
+                    else:
+                        try:
+                            target.unlink()
+                        except OSError:
+                            pass
+            if was_running:
+                run("team_service.py", "stop")
+                run("team_service.py", "start")
+            raise
+        print(json.dumps({
+            "running": is_running(), "was_running": was_running,
+            "directory": str(root), "backup": str(backup),
+        }, ensure_ascii=False))
+    finally:
+        try:
+            archive_path.unlink()
+        except OSError:
+            pass
+        shutil.rmtree(str(stage), ignore_errors=True)
+finally:
+    release_lock()
 '''
 
 

@@ -1,5 +1,7 @@
 """本机回环集成测试，使用临时端口和内存 SSH 主机密钥。"""
 import concurrent.futures
+import hashlib
+import io
 import json
 import logging
 import os
@@ -10,6 +12,7 @@ import subprocess
 import threading
 import time
 import unittest
+import zipfile
 
 import paramiko
 from PyQt6.QtTest import QTest
@@ -36,6 +39,62 @@ def wait_until(check, timeout=6):
             return
         time.sleep(.025)
     raise AssertionError("未按时满足测试条件")
+
+
+class MemoryResponse:
+    def __init__(self, body, status=200, content_type="application/octet-stream",
+                 declared=None):
+        self.body = io.BytesIO(body)
+        self.status = status
+        self.headers = {"Content-Type": content_type,
+                        "Content-Length": str(len(body) if declared is None else declared)}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.body.close()
+
+    def read(self, size=-1):
+        return self.body.read(size)
+
+
+def server_package_bytes(version="2.4.0", server_code="new-good", service=None,
+                         extra=None):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("team_server.py", server_code)
+        archive.writestr("team_service.py", service or 'RELEASE = "%s"\n' % version)
+        archive.writestr("ai_adb.py", "new-good")
+        archive.writestr("README.md", "new-good")
+        for name, value in (extra or {}).items():
+            archive.writestr(name, value)
+    return output.getvalue()
+
+
+def test_service_source(version="2.4.0", slow=False):
+    return '''import pathlib, sys, time
+RELEASE = "%s"
+state = pathlib.Path("running.flag")
+action = sys.argv[1]
+if action == "status":
+    print("running" if state.exists() else "stopped")
+    raise SystemExit(0 if state.exists() else 1)
+if action == "start":
+    if %s:
+        pathlib.Path("start.enter").write_text("1")
+        time.sleep(1.2)
+    if "broken" in pathlib.Path("team_server.py").read_text():
+        print("broken server", file=sys.stderr)
+        raise SystemExit(2)
+    state.write_text("1")
+    print("started")
+    raise SystemExit(0)
+if action == "stop":
+    state.unlink(missing_ok=True)
+    print("stopped")
+    raise SystemExit(0)
+''' % (version, "True" if slow else "False")
 
 
 class TestSSH(paramiko.ServerInterface):
@@ -344,6 +403,414 @@ class Validation(unittest.TestCase):
         finally:
             Path(path).unlink(missing_ok=True)
 
+    def test_remote_server_package_download_and_update(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        import team_link
+        import team_server_update
+
+        archive = server_package_bytes("2.4.0", "remote-new",
+                                       test_service_source("2.4.0"))
+        digest = hashlib.sha256(archive).hexdigest()
+        manifest = json.dumps({
+            "version": "2.4.0", "notes": "remote test", "assets": {},
+            "server_package": {"url": team_server_update.GITEE_SERVER_URL,
+                               "sha256": digest, "size": len(archive)},
+        }).encode("utf8")
+        calls = []
+
+        def opener(request, timeout=0):
+            calls.append((request.full_url, timeout))
+            if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                return MemoryResponse(manifest, content_type="application/json")
+            if request.full_url == team_server_update.GITEE_SERVER_URL:
+                return MemoryResponse(archive)
+            raise AssertionError("unexpected request: %s" % request.full_url)
+
+        with self.assertLogs("adb-team.server.update", level="INFO") as logs:
+            release = team_server_update.resolve_server_release("auto", opener=opener,
+                                                                 timeout=7)
+            package, info = team_server_update.download_server_release(
+                release, opener=opener, timeout=9)
+        try:
+            self.assertEqual([call[0] for call in calls], [
+                team_server_update.GITEE_MANIFEST_URL,
+                team_server_update.GITEE_SERVER_URL])
+            self.assertEqual(calls[0][1], 7)
+            self.assertEqual(calls[1][1], 9)
+            self.assertEqual(info["source"], "gitee")
+            self.assertEqual(info["version"], "2.4.0")
+            self.assertEqual(info["sha256"], digest)
+            self.assertEqual(package.name, "adb-team-server.zip")
+            self.assertEqual(package.read_bytes(), archive)
+            self.assertIn("服务端包下载并校验通过", "\n".join(logs.output))
+
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "team_service.py").write_text(
+                    test_service_source("1.0.0"), encoding="utf8")
+                for name in ("team_server.py", "ai_adb.py", "README.md"):
+                    (root / name).write_text("old-good", encoding="utf8")
+                (root / "running.flag").write_text("1", encoding="ascii")
+                env = dict(os.environ)
+                env["ADB_UPDATE_ZIP"] = str(package)
+                applied = subprocess.run(
+                    [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE],
+                    cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, timeout=20)
+                self.assertEqual(applied.returncode, 0, applied.stderr or applied.stdout)
+                self.assertEqual((root / "team_server.py").read_text(), "remote-new")
+                self.assertIn('RELEASE = "2.4.0"',
+                              (root / "team_service.py").read_text())
+                self.assertTrue((root / "running.flag").exists())
+                self.assertTrue(list(root.glob(".adb-team-backup-*")))
+        finally:
+            team_server_update.cleanup_server_package(package, info)
+
+    def test_remote_server_package_prefers_gitee_and_falls_back_to_github(self):
+        import team_server_update
+
+        archive = server_package_bytes("2.4.1")
+        digest = hashlib.sha256(archive).hexdigest()
+        github_url = ("https://github.com/%s/releases/download/v2.4.1/%s"
+                      % (team_server_update.REPOSITORY,
+                         team_server_update.SERVER_PACKAGE_NAME))
+        api_body = json.dumps({"tag_name": "v2.4.1", "assets": [{
+            "name": team_server_update.SERVER_PACKAGE_NAME,
+            "browser_download_url": github_url, "size": len(archive),
+            "digest": "sha256:" + digest,
+        }]}).encode("utf8")
+        calls = []
+
+        def opener(request, timeout=0):
+            calls.append((request.full_url, request.get_header("Authorization")))
+            if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                raise OSError("gitee unavailable")
+            if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                return MemoryResponse(api_body, content_type="application/json")
+            if request.full_url == github_url:
+                return MemoryResponse(archive)
+            raise AssertionError("unexpected request: %s" % request.full_url)
+
+        old_token = os.environ.get("GITHUB_TOKEN")
+        os.environ["GITHUB_TOKEN"] = "test-secret-token"
+        package = None
+        info = {}
+        try:
+            with self.assertLogs("adb-team.server.update", level="INFO") as logs:
+                release = team_server_update.resolve_server_release("auto", opener=opener)
+                package, info = team_server_update.download_server_release(
+                    release, opener=opener)
+            self.assertEqual(info["source"], "github")
+            self.assertEqual(info["version"], "2.4.1")
+            self.assertEqual(calls[0][0], team_server_update.GITEE_MANIFEST_URL)
+            self.assertEqual(calls[1][0], team_server_update.GITHUB_LATEST_RELEASE_URL)
+            self.assertEqual(calls[1][1], "Bearer test-secret-token")
+            self.assertIsNone(calls[2][1])
+            self.assertNotIn("test-secret-token", "\n".join(logs.output))
+        finally:
+            if old_token is None:
+                os.environ.pop("GITHUB_TOKEN", None)
+            else:
+                os.environ["GITHUB_TOKEN"] = old_token
+            if package is not None:
+                team_server_update.cleanup_server_package(package, info)
+
+        legacy_calls = []
+
+        def legacy_opener(request, timeout=0):
+            legacy_calls.append(request.full_url)
+            if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                raise OSError("rate limited")
+            if request.full_url == team_server_update.GITHUB_MANIFEST_URL:
+                return MemoryResponse(json.dumps({
+                    "version": "1.1.35", "notes": "legacy", "assets": {},
+                }).encode("utf8"), content_type="application/json")
+            raise AssertionError("unexpected request: %s" % request.full_url)
+
+        legacy = team_server_update.resolve_github_release(opener=legacy_opener)
+        pin = team_server_update.LEGACY_SERVER_PACKAGES[("github", "1.1.35")]
+        self.assertEqual((legacy.sha256, legacy.size), pin)
+        self.assertEqual(legacy.url, github_url.replace("v2.4.1", "v1.1.35"))
+        self.assertEqual(legacy_calls[-1], team_server_update.GITHUB_MANIFEST_URL)
+
+    def test_gitee_legacy_manifest_uses_contents_api_checksum(self):
+        import base64
+        import team_server_update
+
+        archive = server_package_bytes("2.4.2")
+        manifest = json.dumps({"version": "2.4.2", "notes": "legacy",
+                               "assets": {}}).encode("utf8")
+        api = json.dumps({
+            "type": "file", "name": "adb-team-server.zip", "encoding": "base64",
+            "size": len(archive), "content": base64.b64encode(archive).decode("ascii"),
+            "download_url": team_server_update.GITEE_SERVER_URL,
+        }).encode("utf8")
+        calls = []
+
+        def opener(request, timeout=0):
+            calls.append(request.full_url)
+            if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                return MemoryResponse(manifest, content_type="application/json")
+            if request.full_url == team_server_update.GITEE_CONTENTS_URL:
+                return MemoryResponse(api, content_type="application/json")
+            if request.full_url == team_server_update.GITEE_SERVER_URL:
+                return MemoryResponse(archive)
+            raise AssertionError("unexpected request: %s" % request.full_url)
+
+        release = team_server_update.resolve_gitee_release(opener=opener)
+        self.assertEqual(release.sha256, hashlib.sha256(archive).hexdigest())
+        self.assertEqual(release.metadata_url, team_server_update.GITEE_CONTENTS_URL)
+        package, info = team_server_update.download_server_release(release, opener=opener)
+        try:
+            self.assertEqual(calls, [team_server_update.GITEE_MANIFEST_URL,
+                                    team_server_update.GITEE_CONTENTS_URL,
+                                    team_server_update.GITEE_SERVER_URL])
+            self.assertEqual(package.read_bytes(), archive)
+        finally:
+            team_server_update.cleanup_server_package(package, info)
+
+    def test_remote_server_failures_never_replace_running_service(self):
+        import tempfile
+        from pathlib import Path
+        import team_server_update
+
+        archive = server_package_bytes("2.4.3")
+        digest = hashlib.sha256(archive).hexdigest()
+        direct = "https://gitee.com/team/adb-team-server.zip"
+        cases = [
+            ("checksum", team_server_update.ServerRelease(
+                "2.4.3", "gitee", team_server_update.GITEE_SERVER_URL,
+                "0" * 64, len(archive)),
+             lambda request, timeout=0: MemoryResponse(archive), "SHA-256"),
+            ("truncated", team_server_update.ServerRelease("", "direct", direct,
+                                                            digest, None),
+             lambda request, timeout=0: MemoryResponse(
+                 archive[:-8], declared=len(archive)), "长度校验"),
+            ("html", team_server_update.ServerRelease(
+                "", "direct", direct, hashlib.sha256(b"<html>login</html>").hexdigest(), None),
+             lambda request, timeout=0: MemoryResponse(b"<html>login</html>",
+                                                        content_type="text/html"),
+             "非压缩包"),
+            ("bad_zip", team_server_update.ServerRelease(
+                "", "direct", direct, hashlib.sha256(b"not-a-zip").hexdigest(), None),
+             lambda request, timeout=0: MemoryResponse(b"not-a-zip"), "格式无效"),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "team_server.py").write_text("old-good", encoding="utf8")
+            for name in ("team_service.py", "ai_adb.py", "README.md"):
+                (root / name).write_text("old-good", encoding="utf8")
+            (root / "running.flag").write_text("1", encoding="ascii")
+            before = {path.name: path.read_bytes() for path in root.iterdir()
+                      if path.is_file()}
+            temp_before = set(Path(tempfile.gettempdir()).glob("adb-team-server-*"))
+            for name, release, opener, message in cases:
+                with self.subTest(case=name):
+                    with self.assertRaisesRegex(team_server_update.ServerUpdateError,
+                                                message):
+                        team_server_update.download_server_release(release, opener=opener)
+                    after = {path.name: path.read_bytes() for path in root.iterdir()
+                             if path.is_file()}
+                    self.assertEqual(after, before)
+            self.assertEqual(set(Path(tempfile.gettempdir()).glob("adb-team-server-*")),
+                             temp_before)
+
+            def offline(request, timeout=0):
+                raise OSError("no route to host")
+            with self.assertRaises(team_server_update.ServerUpdateError):
+                team_server_update.resolve_server_release("auto", opener=offline)
+            self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()
+                              if path.is_file()}, before)
+
+    def test_server_package_archive_and_redirect_boundaries(self):
+        import tempfile
+        import urllib.request
+        from pathlib import Path
+        import team_link
+        import team_server_update
+
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for index, unsafe in enumerate(("../escape.txt", "/absolute.txt",
+                                            "..\\windows-escape.txt")):
+                path = folder / ("unsafe-%s.zip" % index)
+                with zipfile.ZipFile(path, "w") as archive:
+                    for name in team_link.SERVER_PACKAGE_FILES:
+                        archive.writestr(name, "test")
+                    archive.writestr(unsafe, "bad")
+                with self.subTest(path=unsafe):
+                    with self.assertRaisesRegex(ValueError, "不安全路径"):
+                        team_link.validate_server_package(path)
+
+            duplicate = folder / "duplicate.zip"
+            with self.assertWarns(UserWarning):
+                with zipfile.ZipFile(duplicate, "w") as archive:
+                    for name in team_link.SERVER_PACKAGE_FILES:
+                        archive.writestr(name, "test")
+                    archive.writestr("team_server.py", "shadowed")
+            with self.assertRaisesRegex(ValueError, "重复文件"):
+                team_link.validate_server_package(duplicate)
+
+        handler = team_server_update.SafeRedirectHandler(
+            team_server_update._redirect_hosts(team_server_update.GITEE_SERVER_URL))
+        request = urllib.request.Request(team_server_update.GITEE_SERVER_URL)
+        followed = handler.redirect_request(
+            request, None, 302, "Found", {},
+            "https://raw.giteeusercontent.com/jacob0127/AdbTeam/raw/release-assets/"
+            "adb-team-server.zip?signature=short-lived")
+        self.assertIn("raw.giteeusercontent.com", followed.full_url)
+        for target in ("http://raw.giteeusercontent.com/file",
+                       "https://evil.example/file",
+                       "https://raw.giteeusercontent.com@evil.example/file"):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(team_server_update.ServerUpdateError,
+                                            "不受信任的重定向"):
+                    handler.redirect_request(request, None, 302, "Found", {}, target)
+        with self.assertRaisesRegex(team_server_update.ServerUpdateError,
+                                    "HTTPS|受信任"):
+            team_server_update.resolve_server_release(
+                "url", direct_url="http://gitee.com/a/adb-team-server.zip",
+                sha256="a" * 64)
+        with self.assertRaisesRegex(team_server_update.ServerUpdateError, "受信任"):
+            team_server_update.resolve_server_release(
+                "gitee", opener=lambda request, timeout=0: MemoryResponse(json.dumps({
+                    "version": "1.1.35", "assets": {},
+                    "server_package": {"sha256": "a" * 64, "size": 1,
+                                       "url": "https://evil.example/server.zip"},
+                }).encode("utf8"), content_type="application/json"))
+
+    def test_remote_update_rejects_a_concurrent_writer(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        import team_link
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as outer:
+            outer = Path(outer)
+            root = outer / "server"
+            root.mkdir()
+            (root / "team_service.py").write_text(test_service_source("1.0.0"),
+                                                   encoding="utf8")
+            for name in ("team_server.py", "ai_adb.py", "README.md"):
+                (root / name).write_text("old-good", encoding="utf8")
+            (root / "running.flag").write_text("1", encoding="ascii")
+            first_zip = outer / "first.zip"
+            second_zip = outer / "second.zip"
+            first_zip.write_bytes(server_package_bytes(
+                "2.5.0", "first-new", test_service_source("2.5.0", slow=True)))
+            second_zip.write_bytes(server_package_bytes(
+                "2.5.1", "second-new", test_service_source("2.5.1")))
+            env = dict(os.environ)
+            env["ADB_UPDATE_ZIP"] = str(first_zip)
+            first = subprocess.Popen(
+                [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE], cwd=root,
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                wait_until(lambda: (root / "start.enter").exists(), timeout=6)
+                env["ADB_UPDATE_ZIP"] = str(second_zip)
+                second = subprocess.run(
+                    [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE], cwd=root,
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, timeout=20)
+                self.assertNotEqual(second.returncode, 0)
+                self.assertIn("已有另一个服务端更新正在进行", second.stderr)
+                stdout, stderr = first.communicate(timeout=20)
+                self.assertEqual(first.returncode, 0, stderr or stdout)
+                self.assertEqual((root / "team_server.py").read_text(), "first-new")
+                self.assertTrue((root / "running.flag").exists())
+                self.assertTrue((root / ".adb-team-update.lock").exists())
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=10)
+
+    def test_release_manifest_records_server_package_checksum(self):
+        import tempfile
+        from pathlib import Path
+        import release_manifest
+
+        with tempfile.TemporaryDirectory() as folder:
+            dist = Path(folder)
+            payloads = {"AdbForwardTeam.exe": b"team",
+                        "AdbForwardAdmin.exe": b"admin",
+                        "adb-team-server.zip": b"server-zip"}
+            for name, payload in payloads.items():
+                (dist / name).write_bytes(payload)
+            output = release_manifest.build_manifest(
+                "owner/repo", "v2.4.0", "2.4.0", dist)
+            manifest = json.loads(output.read_text(encoding="utf8"))
+            record = manifest["server_package"]
+            self.assertEqual(record["size"], len(payloads["adb-team-server.zip"]))
+            self.assertEqual(record["sha256"], hashlib.sha256(
+                payloads["adb-team-server.zip"]).hexdigest())
+            self.assertEqual(record["url"],
+                             "https://github.com/owner/repo/releases/download/v2.4.0/"
+                             "adb-team-server.zip")
+            gitee_dir = Path(folder) / "gitee"
+            gitee_dir.mkdir()
+            for name, payload in payloads.items():
+                (gitee_dir / name).write_bytes(payload)
+            gitee_output = release_manifest.build_manifest(
+                "owner/repo", "v2.4.0", "2.4.0", gitee_dir,
+                asset_base_url="https://gitee.com/jacob0127/AdbTeam/raw/release-assets")
+            gitee_record = json.loads(gitee_output.read_text(
+                encoding="utf8"))["server_package"]
+            self.assertEqual(gitee_record["url"],
+                             "https://gitee.com/jacob0127/AdbTeam/raw/release-assets/"
+                             "adb-team-server.zip")
+
+    def test_admin_can_update_servers_without_local_server_package(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from pathlib import Path
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+        import team_server_update
+
+        app = QApplication.instance() or QApplication([])
+        originals = (team_admin.server_package_path,
+                     team_admin.resolve_server_release,
+                     team_admin.download_server_release)
+        window = None
+        package = Path("D:/ideaCode/adbtool/cache/adb-team-server.zip")
+        release = team_server_update.ServerRelease(
+            "2.4.4", "gitee", team_server_update.GITEE_SERVER_URL, "a" * 64, 2048)
+        info = {"size": 2048, "sha256": "a" * 64, "release": "2.4.4",
+                "version": "2.4.4", "source_label": "Gitee release-assets",
+                "source_url": team_server_update.GITEE_SERVER_URL,
+                "temporary_directory": ""}
+        try:
+            window = team_admin.MainWindow(offline=True)
+            window.cfg["servers"] = [{"name": "one", "host": "127.0.0.1",
+                                       "ssh_user": "one", "ssh_port": 22,
+                                       "api_port": 8000}]
+            team_admin.server_package_path = lambda: None
+            team_admin.resolve_server_release = lambda *args, **kwargs: release
+            team_admin.download_server_release = lambda value: (package, dict(info))
+            confirmations = []
+            window.confirm = lambda title, text: confirmations.append(text) or True
+            calls = []
+            window.run_service_action = (
+                lambda action, indexes, confirmed=False, package_path=None:
+                calls.append((action, list(indexes), confirmed, package_path)))
+            window.update_all_server_packages()
+            self.assertEqual(calls, [("update", [0], True, package)])
+            self.assertEqual(window.remote_server_release, "2.4.4")
+            self.assertIn("Gitee release-assets", confirmations[0])
+            self.assertIn("版本：v2.4.4", confirmations[0])
+            self.assertIn("SHA-256：" + "a" * 64, confirmations[0])
+            self.assertNotIn("未找到 adb-team-server.zip", confirmations[0])
+            window.cleanup_prepared_package()
+        finally:
+            (team_admin.server_package_path, team_admin.resolve_server_release,
+             team_admin.download_server_release) = originals
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_admin_login_preferences_use_protected_password(self):
         import tempfile
         from pathlib import Path
@@ -376,9 +843,36 @@ class Validation(unittest.TestCase):
         from team_config import admin_settings
 
         self.assertEqual(admin_settings({"options": {"close_action": "background"}}),
-                         {"options": {"close_action": "background"}})
+                         {"options": {"close_action": "background",
+                                          "server_update_source": "auto",
+                                          "server_update_url": "",
+                                          "server_update_sha256": "",
+                                          "server_update_version": ""}})
         self.assertEqual(admin_settings({"options": {"close_action": "unsafe"}}),
-                         {"options": {"close_action": "ask"}})
+                         {"options": {"close_action": "ask",
+                                          "server_update_source": "auto",
+                                          "server_update_url": "",
+                                          "server_update_sha256": "",
+                                          "server_update_version": ""}})
+        normalized = admin_settings({"options": {
+            "server_update_source": "github",
+            "server_update_url": "https://github.com/x/adb-team-server.zip",
+            "server_update_sha256": "A" * 64,
+            "server_update_version": "v2.4.0",
+        }})
+        self.assertEqual(normalized["options"]["server_update_source"], "github")
+        self.assertEqual(normalized["options"]["server_update_sha256"], "a" * 64)
+        self.assertEqual(normalized["options"]["server_update_version"], "2.4.0")
+        invalid = admin_settings({"options": {
+            "server_update_source": "evil",
+            "server_update_url": "bad\nvalue",
+            "server_update_sha256": "not-a-hash",
+            "server_update_version": "../bad",
+        }})
+        self.assertEqual(invalid["options"]["server_update_source"], "auto")
+        self.assertEqual(invalid["options"]["server_update_url"], "")
+        self.assertEqual(invalid["options"]["server_update_sha256"], "")
+        self.assertEqual(invalid["options"]["server_update_version"], "")
 
     def test_admin_window_uses_single_instance_lock(self):
         import inspect

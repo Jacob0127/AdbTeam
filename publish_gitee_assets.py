@@ -87,7 +87,9 @@ def main():
             }
         shutil.copy2(server_zip, work / server_zip.name)
         manifest = {"version": args.version, "notes": args.notes.strip(),
-                    "assets": manifest_assets}
+                    "assets": manifest_assets,
+                    "server_package": release_manifest.asset_record_at(
+                        args.asset_base_url, server_zip)}
         (work / "update.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         run("git", "add", "update.json", server_zip.name, *archive_names, cwd=work)

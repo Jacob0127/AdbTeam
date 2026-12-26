@@ -31,6 +31,10 @@ from team_link import (
     remote_autostart, service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
+from team_server_update import (
+    ServerUpdateError, cleanup_server_package, download_server_release,
+    resolve_server_release,
+)
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
     admin_settings, normalize_admin_settings, normalize_config, protect_secret,
@@ -309,9 +313,12 @@ def service_command(profile, action, package_path=None, target_directory=None,
                             or "启动命令未成功").splitlines()[-1])
     snapshot = service_snapshot(profile)
     if action == "update":
+        release = normalize_release(result.get("release")) or Path(package_path).name
+        source = result.get("source_label", "")
         snapshot["operation"] = (
-            "服务端已更新至 %s；备份目录：%s" %
-            (Path(package_path).name, result.get("backup", "")))
+            "服务端已更新至 %s%s；备份目录：%s" %
+            ("v%s" % release if normalize_release(result.get("release")) else release,
+             "（%s）" % source if source else "", result.get("backup", "")))
     elif action == "autostart-enable":
         snapshot["operation"] = "开机自启动已开启（%s）" % result.get("mode", "")
     elif action == "autostart-disable":
@@ -830,6 +837,8 @@ class MainWindow(QMainWindow):
         self.job_results = {}
         self.job_indexes = []
         self.service_running = False
+        self.remote_server_release = ""
+        self.package_cleanup = None
         self.pending_check_indexes = []
         self.service_completed = 0
         self.service_total = 0
@@ -974,6 +983,9 @@ class MainWindow(QMainWindow):
         self.service_package_update = button(
             "更新服务端", self.update_all_server_packages, "headerAction")
         self.service_package_update.setProperty("tone", "accent")
+        self.service_package_update.setToolTip(
+            "有本地 adb-team-server.zip 时优先使用；没有时从 Gitee/GitHub "
+            "下载校验后更新。")
         for control in (self.service_toggle, self.service_stop, self.autostart_on,
                         self.autostart_off, self.service_package_update):
             control.setFixedSize(90, 34)
@@ -1525,18 +1537,53 @@ class MainWindow(QMainWindow):
             "autostart-enable" if enabled else "autostart-disable", [index])
 
     def prepared_server_package(self):
-        package = server_package_path()
-        if package is None:
-            QMessageBox.warning(
-                self, "更新服务端",
-                "未找到 adb-team-server.zip。请把它放在管理端 EXE 同目录后重试。")
-            return None, None
+        options = self.settings.get("options", {})
+        source = options.get("server_update_source", "auto")
+        package = server_package_path() if source in ("auto", "local") else None
+        if source == "local" or (source == "auto" and package is not None):
+            if package is None:
+                QMessageBox.warning(
+                    self, "更新服务端",
+                    "未找到 adb-team-server.zip。请把它放在管理端 EXE 同目录、"
+                    "选择 Gitee/GitHub 更新源，或切回自动更新源。")
+                return None, None
+            try:
+                info = validate_server_package(package)
+            except ValueError as exc:
+                QMessageBox.warning(self, "更新服务端", str(exc))
+                return None, None
+            self.remote_server_release = ""
+            return package, info
         try:
-            info = validate_server_package(package)
-        except ValueError as exc:
+            release = resolve_server_release(
+                source, direct_url=options.get("server_update_url", ""),
+                sha256=options.get("server_update_sha256", ""),
+                version=options.get("server_update_version", ""))
+            package, info = download_server_release(release)
+        except (ServerUpdateError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "更新服务端", str(exc))
             return None, None
+        self.remote_server_release = normalize_release(info.get("version"))
         return package, info
+
+    def package_description(self, package, info):
+        release = normalize_release(info.get("version") or info.get("release")) or "未知"
+        size = max(1, (int(info.get("size") or 0) + 1023) // 1024)
+        source = info.get("source_label")
+        if not source:
+            return "本地包 %s（版本 %s，%s KB）" % (package.name, release, size)
+        lines = ["来源：%s" % source, "版本：v%s" % release,
+                 "地址：%s" % info.get("source_url", ""),
+                 "SHA-256：%s" % info.get("sha256", "")]
+        return "\n".join(lines)
+
+    def cleanup_prepared_package(self, package=None, info=None):
+        if package is not None:
+            cleanup_server_package(package, info or {})
+        if self.package_cleanup:
+            previous_package, previous_info = self.package_cleanup
+            cleanup_server_package(previous_package, previous_info)
+            self.package_cleanup = None
 
     def update_server_package(self, index):
         if self.service_running or not 0 <= index < len(self.cfg.get("servers", [])):
@@ -1545,14 +1592,18 @@ class MainWindow(QMainWindow):
         if package is None:
             return
         name = self.profile_text(self.cfg["servers"][index])
+        detail = self.package_description(package, info)
         if not self.confirm(
                 "更新服务端 · " + name,
                 "管理端仍在本机运行，不会上传管理端程序。\n\n"
-                "仅通过 SSH 将 %s（%s KB）中的四个服务端文件更新到“%s”。"
+                "%s\n\n"
+                "仅通过 SSH 将该包中的四个服务端文件更新到“%s”。"
                 "如果远端找不到服务，会提示你选择部署目录。\n\n"
                 "运行中的服务会短暂重启，确认继续？" %
-                (package.name, max(1, (info["size"] + 1023) // 1024), name)):
+                (detail, name)):
+            self.cleanup_prepared_package(package, info)
             return
+        self.package_cleanup = (package, info)
         self.run_service_action("update", [index], confirmed=True,
                                 package_path=package)
 
@@ -1563,13 +1614,17 @@ class MainWindow(QMainWindow):
         if package is None:
             return
         count = len(self.cfg["servers"])
+        detail = self.package_description(package, info)
         if not self.confirm(
                 "更新全部服务器",
                 "管理端仍在本机运行，不会上传管理端程序。\n\n"
-                "程序将仅通过 SSH 把 %s（%s KB）中的四个服务端文件更新到 %s 台服务器。\n\n"
+                "%s\n\n"
+                "程序将仅通过 SSH 把该包中的四个服务端文件更新到 %s 台服务器。\n\n"
                 "正在运行的服务会短暂重启，现有转发会中断；失败时自动恢复旧文件。确认继续？" %
-                (package.name, max(1, (info["size"] + 1023) // 1024), count)):
+                (detail, count)):
+            self.cleanup_prepared_package(package, info)
             return
+        self.package_cleanup = (package, info)
         self.run_service_action("update", range(count), confirmed=True,
                                 package_path=package)
 
@@ -1587,13 +1642,16 @@ class MainWindow(QMainWindow):
             service_config(profile), profile.get("service_dir") or "~/adb-team",
             self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.cleanup_prepared_package(package, unused)
             return
         path = str(dialog.selected_path or "").strip()
         if not path:
+            self.cleanup_prepared_package(package, unused)
             return
         profile["service_dir"] = path
         self.save()
         self.refresh_profiles()
+        self.package_cleanup = (package, unused)
         self.run_service_action("update", [index], confirmed=True,
                                 package_path=package, target_directory=path,
                                 start_if_stopped=True)
@@ -1617,10 +1675,12 @@ class MainWindow(QMainWindow):
     def run_service_action(self, action, indexes, confirmed=False, package_path=None,
                            target_directory=None, start_if_stopped=False):
         if self.service_running:
+            self.cleanup_prepared_package()
             return
         indexes = list(indexes)
         jobs_to_run = [(i, dict(self.cfg["servers"][i])) for i in indexes]
         if not jobs_to_run:
+            self.cleanup_prepared_package()
             self.note("暂无服务器，请先新增或从客户端配置导入。")
             return
         self.service_running = True
@@ -1706,6 +1766,7 @@ class MainWindow(QMainWindow):
 
     def service_finished(self, unused):
         self.service_running = False
+        self.cleanup_prepared_package()
         for control in (self.service_refresh, self.service_package_update,
                         self.service_toggle, self.service_stop,
                         self.autostart_on, self.autostart_off):
@@ -1724,7 +1785,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "service_metrics"):
             return
         states = list(self.service_states.values())
-        latest = latest_server_release()
+        latest = getattr(self, "remote_server_release", "") or latest_server_release()
         values = {
             "running": sum(item.get("state") == "运行中" for item in states),
             "stopped": sum(item.get("state") == "离线" for item in states),
@@ -1744,7 +1805,7 @@ class MainWindow(QMainWindow):
         mono_font = QFont("Consolas")
         mono_font.setStyleHint(QFont.StyleHint.Monospace)
         mono_font.setPointSize(10)
-        latest = latest_server_release()
+        latest = getattr(self, "remote_server_release", "") or latest_server_release()
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
             self.service_table.removeCellWidget(i, 6)
@@ -1863,7 +1924,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(label(self.profile_text(profile), "dialogTitle"))
         layout.addWidget(label("状态：%s  ·  服务版本：%s  ·  PID：%s" % (
             state.get("state", "未检查"),
-            service_version_label(state, latest_server_release()),
+            service_version_label(state, getattr(self, "remote_server_release", "") or
+                                  latest_server_release()),
             state.get("pid") or "—"), "dialogText"))
         text = QPlainTextEdit()
         text.setReadOnly(True)

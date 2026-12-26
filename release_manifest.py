@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 
 ASSETS = ("AdbForwardTeam.exe", "AdbForwardAdmin.exe")
+SERVER_PACKAGE = "adb-team-server.zip"
 
 
 def asset_record(repository, tag, path):
@@ -40,7 +41,8 @@ def asset_record_at(base_url, path):
 def build_manifest(repository, tag, version, dist, notes="", asset_base_url="",
                    output=""):
     dist = Path(dist)
-    missing = [name for name in ASSETS if not (dist / name).is_file()]
+    missing = [name for name in ASSETS + (SERVER_PACKAGE,)
+               if not (dist / name).is_file()]
     if missing:
         raise SystemExit("缺少发布文件：%s" % ", ".join(missing))
     assets = {
@@ -52,6 +54,9 @@ def build_manifest(repository, tag, version, dist, notes="", asset_base_url="",
         "version": version,
         "notes": notes.strip(),
         "assets": assets,
+        "server_package": (
+            asset_record_at(asset_base_url, dist / SERVER_PACKAGE) if asset_base_url else
+            asset_record(repository, tag, dist / SERVER_PACKAGE)),
     }
     destination = Path(output) if output else dist / "update.json"
     destination.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),

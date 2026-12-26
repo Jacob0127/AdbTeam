@@ -103,11 +103,27 @@ def default_options():
 
 
 def admin_options(raw=None):
-    """Persistent display and close behavior for the administrator console."""
+    """Persistent close behavior and service-package source settings."""
     values = dict(raw or {}) if isinstance(raw, dict) else {}
+    source = values.get("server_update_source")
+    if source not in ("auto", "local", "gitee", "github", "url"):
+        source = "auto"
+    url = str(values.get("server_update_url") or "").strip()
+    if len(url) > 2048 or any(not ch.isprintable() for ch in url):
+        url = ""
+    digest = str(values.get("server_update_sha256") or "").strip().lower()
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        digest = ""
+    version = str(values.get("server_update_version") or "").strip().lstrip("vV")
+    if not version or len(version) > 32 or any(ch not in "0123456789." for ch in version):
+        version = ""
     return {
         "close_action": values.get("close_action") if values.get("close_action") in
                         ("ask", "background", "exit") else "ask",
+        "server_update_source": source,
+        "server_update_url": url,
+        "server_update_sha256": digest,
+        "server_update_version": version,
     }
 
 
