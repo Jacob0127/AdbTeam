@@ -5,13 +5,12 @@
 - 自行确认并保存 SSH 主机指纹；
 - 并行检查、开启、关闭所有服务器上的 ADB Team 服务。
 """
+import dataclasses
 import sys
 import threading
 import time
 import posixpath
-import re
 import stat
-import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -32,8 +31,10 @@ from team_link import (
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_server_update import (
-    SOURCE_LABELS, ServerUpdateError, cleanup_server_package,
-    download_server_release, resolve_server_release, verify_release_version,
+    DEFAULT_STATUS_CACHE_TTL, SOURCE_LABELS, RemoteServerStatus,
+    RemoteServerStatusCache, ServerUpdateError, cleanup_server_package,
+    compare_versions, download_server_release, normalize_version,
+    resolve_server_release, resolve_server_status, verify_release_version,
 )
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
@@ -64,47 +65,144 @@ def normalize_release(value):
     return str(value or "").strip().lstrip("vV")
 
 
-def latest_server_release():
-    """Return the release bundled in the local deployable server package."""
-    package = server_package_path()
-    if package is not None:
-        try:
-            with zipfile.ZipFile(package) as archive:
-                names = set(archive.namelist())
-                source = (archive.read("team_service.py").decode("utf8", "replace")
-                          if "team_service.py" in names else "")
-            match = re.search(r'^RELEASE\s*=\s*["\']([^"\']+)["\']',
-                              source, re.MULTILINE)
-            if match:
-                value = normalize_release(match.group(1))
-                if value:
-                    return value
-        except (OSError, KeyError, zipfile.BadZipFile, UnicodeError):
-            pass
-    return normalize_release(APP_VERSION)
+@dataclasses.dataclass(frozen=True)
+class ServiceVersionPresentation:
+    """Pure GUI mapping from an SSH snapshot and a verified remote result."""
+    text: str
+    kind: str
+    tooltip: str
 
 
-def service_needs_update(state, latest=None):
-    """Whether a checked remote service is older than the local package."""
+def _normalized_version(value):
+    if not str(value or "").strip():
+        return ""
+    try:
+        return normalize_version(value)
+    except ServerUpdateError:
+        return ""
+
+
+def _remote_version(remote):
+    if isinstance(remote, RemoteServerStatus):
+        return _normalized_version(remote.version)
+    if remote is None:
+        return ""
+    return _normalized_version(normalize_release(remote))
+
+
+def remote_source_summary(remote):
+    """Return checked source versions/failures for tooltips and logs."""
+    if isinstance(remote, RemoteServerStatus):
+        parts = []
+        for check in remote.sources:
+            label = SOURCE_LABELS.get(check.source, check.source)
+            if check.release is not None:
+                parts.append("%s v%s" % (label, check.release.version))
+            else:
+                parts.append("%s 失败" % label)
+        return "；".join(parts)
+    version = _remote_version(remote)
+    return "远端 v%s" % version if version else "远端未知"
+
+
+def _remote_tooltip_detail(remote, checking):
+    if checking:
+        return "正在后台核对 Gitee 与 GitHub 最新可校验服务端发布包"
+    if isinstance(remote, RemoteServerStatus):
+        if remote.release is not None:
+            label = SOURCE_LABELS.get(remote.source, remote.source)
+            return "远端最新 v%s（采用 %s；核对结果：%s）" % (
+                remote.release.version, label, remote_source_summary(remote))
+        detail = remote.error or "两个来源均未返回可校验结果"
+        return ("远端最新未知/无法获取（%s）。不会用本地 zip、管理端版本或旧缓存代替"
+                % detail)
+    version = _remote_version(remote)
+    if version:
+        return "远端最新 v%s" % version
+    return "尚未取得远端最新版本；点击“刷新状态”可在后台重新核对"
+
+
+def service_version_presentation(state, remote=None, checking=False):
+    """Map installed service version against verified remote latest only."""
+    if not isinstance(state, dict) or not state:
+        return ServiceVersionPresentation(
+            "—", "empty", _remote_tooltip_detail(remote, checking))
+    active = state.get("state") in ("运行中", "离线", "需更新", "异常")
+    if not active:
+        return ServiceVersionPresentation(
+            "—", "empty", "检查后显示 SSH 上报的已安装版本与远端最新版本")
+    raw_installed = normalize_release(state.get("release"))
+    installed = _normalized_version(raw_installed)
+    remote_version = _remote_version(remote)
+    remote_detail = _remote_tooltip_detail(remote, checking)
+    if installed:
+        if not remote_version:
+            if checking:
+                text = "v%s · 正在核对远端…" % installed
+                kind = "pending"
+                tooltip = ("当前已安装 v%s；%s…。核对完成前不显示“最新”。"
+                           % (installed, remote_detail))
+            else:
+                text = "v%s · 远端未知" % installed
+                kind = "unknown"
+                tooltip = ("当前已安装 v%s；%s。无法确认是否最新，也不会用本地 zip、"
+                           "管理端版本或旧缓存代替。点击“刷新状态”重试。"
+                           % (installed, remote_detail))
+            return ServiceVersionPresentation(text, kind, tooltip)
+        comparison = compare_versions(installed, remote_version)
+        if comparison == 0:
+            text = "v%s · 最新" % installed
+            kind = "latest"
+            tooltip = ("当前已安装 v%s；%s。已安装版本等于远端最新，才标记为“最新”。"
+                       % (installed, remote_detail))
+        elif comparison is not None and comparison < 0:
+            text = "v%s · 可更新至 v%s" % (installed, remote_version)
+            kind = "update"
+            tooltip = ("当前已安装 v%s；%s。已安装版本低于远端，可更新到 v%s；"
+                       "实际更新来源由 server_update_source 配置决定。"
+                       % (installed, remote_detail, remote_version))
+        elif comparison is not None:
+            text = "v%s · 高于远端 v%s" % (installed, remote_version)
+            kind = "ahead"
+            tooltip = ("当前已安装 v%s；%s。已安装版本高于当前远端最新，"
+                       "不标记可更新，也不会建议降级。" % (installed, remote_detail))
+        else:
+            text = "v%s · 版本无法比较" % installed
+            kind = "unknown"
+            tooltip = ("当前已安装 v%s；%s。版本号无法比较，不标记“最新”。"
+                       % (installed, remote_detail))
+        return ServiceVersionPresentation(text, kind, tooltip)
+
+    if raw_installed:
+        installed_text = "已装版本无法解析（%s）" % raw_installed[:40]
+    else:
+        installed_text = "已装版本未上报"
+    if checking:
+        text = "%s · 正在核对远端…" % installed_text
+        kind = "pending"
+    elif remote_version:
+        text = "%s · 远端 v%s" % (installed_text, remote_version)
+        kind = "installed_unknown"
+    else:
+        text = "%s · 远端未知" % installed_text
+        kind = "unknown"
+    tooltip = ("SSH 未提供可解析的已安装服务版本，无法判断是否最新；%s。"
+               "不会把未知版本标记为“最新”。" % remote_detail)
+    return ServiceVersionPresentation(text, kind, tooltip)
+
+
+def service_needs_update(state, remote=None):
+    """True only when both versions are valid and installed < verified remote."""
     if not isinstance(state, dict):
         return False
-    latest = normalize_release(latest if latest is not None else latest_server_release())
-    release = normalize_release(state.get("release"))
-    if release:
-        return bool(latest) and release != latest
-    return state.get("state") in ("运行中", "离线", "需更新")
+    installed = _normalized_version(state.get("release"))
+    remote_version = _remote_version(remote)
+    return bool(installed and remote_version and
+                compare_versions(installed, remote_version) == -1)
 
 
-def service_version_label(state, latest=None):
-    if not isinstance(state, dict) or not state:
-        return "—"
-    latest = normalize_release(latest if latest is not None else latest_server_release())
-    release = normalize_release(state.get("release"))
-    if release:
-        return "v%s · %s" % (release, "最新" if release == latest else "可更新")
-    if state.get("state") in ("运行中", "离线", "需更新"):
-        return "旧版 · 可更新" if latest else "版本未知"
-    return "—"
+def service_version_label(state, remote=None, checking=False):
+    return service_version_presentation(state, remote, checking).text
 
 
 class HostKeyConfirmation(Exception):
@@ -118,6 +216,7 @@ class HostKeyConfirmation(Exception):
 class Signals(QObject):
     service_row = pyqtSignal(int, dict)
     service_done = pyqtSignal(int)
+    remote_status = pyqtSignal(object)
 
 
 def load_admin_settings(path=ADMIN_SETTINGS):
@@ -596,6 +695,15 @@ class ServiceItemDelegate(QStyledItemDelegate):
         "待确认": ("#fff4e3", "#f0d3a3", "#a15c07"),
         "未找到": ("#fff4e3", "#f0d3a3", "#a15c07"),
     }
+    VERSION_STYLES = {
+        "latest": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
+        "update": ("#fff4e3", "#f0d3a3", "#a15c07"),
+        "ahead": ("#e8f2ff", "#c7dcf4", "#285a8c"),
+        "pending": ("#eef3fa", "#d4e0ef", "#426184"),
+        "installed_unknown": ("#e8f2ff", "#c7dcf4", "#285a8c"),
+        "unknown": ("#fdf2e8", "#f1d4b1", "#98510a"),
+        "empty": ("#f1f4f8", "#dce4ee", "#64748b"),
+    }
 
     def paint(self, painter, option, index):
         column = index.column()
@@ -612,12 +720,10 @@ class ServiceItemDelegate(QStyledItemDelegate):
         if column == 1:
             background, border, foreground = self.STATUS_STYLES.get(
                 text, ("#f1f4f8", "#dce4ee", "#64748b"))
-        elif "最新" in text:
-            background, border, foreground = ("#e7f7ef", "#b8e4d1", "#0b7a57")
-        elif "可更新" in text:
-            background, border, foreground = ("#fff4e3", "#f0d3a3", "#a15c07")
         else:
-            background, border, foreground = ("#f1f4f8", "#dce4ee", "#64748b")
+            kind = str(index.data(int(Qt.ItemDataRole.UserRole) + 1) or "empty")
+            background, border, foreground = self.VERSION_STYLES.get(
+                kind, self.VERSION_STYLES["empty"])
         font = QFont(opt.font)
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
@@ -833,11 +939,15 @@ class MainWindow(QMainWindow):
         self.bridge = Signals()
         self.bridge.service_row.connect(self.service_row_updated)
         self.bridge.service_done.connect(self.service_finished)
+        self.bridge.remote_status.connect(self.remote_status_updated)
         self.service_states = {}
         self.job_results = {}
         self.job_indexes = []
         self.service_running = False
-        self.remote_server_release = ""
+        self.remote_server_status = None
+        self.remote_status_cache = RemoteServerStatusCache(
+            resolver=resolve_server_status, ttl=DEFAULT_STATUS_CACHE_TTL)
+        self.remote_status_cache.add_listener(self._emit_remote_status)
         self.package_cleanup = None
         self.pending_check_indexes = []
         self.service_completed = 0
@@ -855,8 +965,14 @@ class MainWindow(QMainWindow):
         self.refresh_profiles()
         self.render_service_metrics()
         self.render_service_table()
+        self.remote_status_timer = QTimer(self)
+        self.remote_status_timer.setInterval(60_000)
+        self.remote_status_timer.timeout.connect(
+            lambda: self.refresh_remote_server_status(force=False))
         if not offline:
             self.setup_tray()
+            self.remote_status_timer.start()
+            self.refresh_remote_server_status(force=False)
             QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
 
     def build(self):
@@ -1496,7 +1612,41 @@ class MainWindow(QMainWindow):
         if indexes:
             self.run_service_action(None, indexes)
 
+    def _emit_remote_status(self, status):
+        if not getattr(self, "closing", False):
+            self.bridge.remote_status.emit(status)
+
+    def refresh_remote_server_status(self, force=False):
+        """Refresh verified remote releases without blocking the GUI event loop."""
+        remaining = self.remote_status_cache.expires_in()
+        # Timer jitter must not leave a nearly-expired "latest" visible for another poll.
+        refresh_now = force or (remaining is not None and remaining <= 5.0)
+        started = self.remote_status_cache.refresh_async(force=refresh_now)
+        if started:
+            self.render_service_table()
+            self.render_service_metrics()
+            if not self.service_running:
+                self.note("正在后台核对 Gitee 与 GitHub 最新可校验服务端发布…")
+        return started
+
+    def remote_status_updated(self, status):
+        if getattr(self, "closing", False):
+            return
+        self.remote_server_status = status
+        self.render_service_table()
+        self.render_service_metrics()
+        if not self.service_running:
+            if status.available:
+                self.note("远端最新服务端版本 v%s（%s）；%s" % (
+                    status.version,
+                    SOURCE_LABELS.get(status.source, status.source),
+                    remote_source_summary(status)))
+            else:
+                self.note("远端最新未知：Gitee 或 GitHub 均未返回可校验服务端版本，"
+                          "不会标记为“最新”。", error=True)
+
     def refresh_services(self):
+        self.refresh_remote_server_status(force=True)
         self.run_service_action(None, range(len(self.cfg.get("servers", []))))
 
     def service_action(self, index, start):
@@ -1563,7 +1713,6 @@ class MainWindow(QMainWindow):
             info = dict(info)
             info.update(version=version, source_label=SOURCE_LABELS["local"],
                         source_url=str(package), metadata_url="")
-            self.remote_server_release = ""
             return package, info
         try:
             release = resolve_server_release(
@@ -1574,7 +1723,10 @@ class MainWindow(QMainWindow):
         except (ServerUpdateError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "更新服务端", str(exc))
             return None, None
-        self.remote_server_release = normalize_release(info.get("version"))
+        if not self.offline:
+            # A package was just prepared from a public source; re-check both
+            # sources in the background so the status column cannot stay behind.
+            self.refresh_remote_server_status(force=True)
         return package, info
 
     def package_description(self, package, info):
@@ -1796,11 +1948,11 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "service_metrics"):
             return
         states = list(self.service_states.values())
-        latest = getattr(self, "remote_server_release", "") or latest_server_release()
+        remote_status = self.remote_status_cache.status()
         values = {
             "running": sum(item.get("state") == "运行中" for item in states),
             "stopped": sum(item.get("state") == "离线" for item in states),
-            "outdated": sum(service_needs_update(item, latest) for item in states),
+            "outdated": sum(service_needs_update(item, remote_status) for item in states),
             "error": sum(item.get("state") == "异常" for item in states),
             "pending": sum(item.get("state") == "待确认" for item in states),
             "busy": ("%s/%s" % (self.service_completed, self.service_total)
@@ -1816,7 +1968,8 @@ class MainWindow(QMainWindow):
         mono_font = QFont("Consolas")
         mono_font.setStyleHint(QFont.StyleHint.Monospace)
         mono_font.setPointSize(10)
-        latest = getattr(self, "remote_server_release", "") or latest_server_release()
+        remote_status = self.remote_status_cache.status()
+        checking = self.remote_status_cache.refreshing
         for i, profile in enumerate(servers):
             state = self.service_states.get(i, {})
             self.service_table.removeCellWidget(i, 6)
@@ -1829,20 +1982,9 @@ class MainWindow(QMainWindow):
                 used_count = int(state.get("used") or 0)
             except (TypeError, ValueError):
                 used_count = 0
-            version_text = service_version_label(state, latest)
-            release = normalize_release(state.get("release"))
-            if release:
-                version_tip = (
-                    "远端服务版本 v%s，已是本地最新服务包版本" % release
-                    if release == latest else
-                    "远端服务版本 v%s，本地最新为 v%s；建议点击“更新”升级" %
-                    (release, latest))
-            elif status in ("运行中", "离线", "需更新"):
-                version_tip = ("远端服务未上报发布版本，说明版本较旧，可更新；本地最新为 v%s"
-                               % latest)
-            else:
-                version_tip = "检查后显示服务版本"
-            values = [profile.get("host") or "—", status, version_text,
+            presentation = service_version_presentation(
+                state, remote_status, checking=checking)
+            values = [profile.get("host") or "—", status, presentation.text,
                       state["pid"], state["ports"], state["free"],
                       "" if used_count > 0 else state["used"],
                       state.get("detail", "等待检查")]
@@ -1865,7 +2007,9 @@ class MainWindow(QMainWindow):
                 if j == 0:
                     item.setToolTip("双击服务器 %s 可查看最近服务日志" % values[0])
                 elif j == 2:
-                    item.setToolTip(version_tip)
+                    item.setToolTip(presentation.tooltip)
+                    item.setData(int(Qt.ItemDataRole.UserRole) + 1,
+                                 presentation.kind)
                 elif value not in (None, ""):
                     item.setToolTip(str(value))
                 self.service_table.setItem(i, j, item)
@@ -1933,10 +2077,12 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(24, 22, 24, 18)
         layout.addWidget(label(self.profile_text(profile), "dialogTitle"))
+        presentation = service_version_presentation(
+            state, self.remote_status_cache.status(),
+            checking=self.remote_status_cache.refreshing)
         layout.addWidget(label("状态：%s  ·  服务版本：%s  ·  PID：%s" % (
             state.get("state", "未检查"),
-            service_version_label(state, getattr(self, "remote_server_release", "") or
-                                  latest_server_release()),
+            presentation.text,
             state.get("pid") or "—"), "dialogText"))
         text = QPlainTextEdit()
         text.setReadOnly(True)

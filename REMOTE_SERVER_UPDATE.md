@@ -1,5 +1,26 @@
 # 服务端直接更新调查与验证记录
 
+## v1.1.37：管理端服务状态“远端最新”修复
+
+### 根因（v1.1.36 旧逻辑）
+
+- `team_admin.py` 的 `latest_server_release()`（旧版 67–84 行）先读取管理端程序同目录、源码 `dist` 或当前 `dist` 中本地 `adb-team-server.zip` 的 `team_service.py` → `RELEASE`，读取失败则返回管理端 `APP_VERSION`。它没有访问 Gitee/GitHub，也没有校验公开发布摘要。
+- `service_version_label()`（旧版 98–107 行）使用同一个本地值作为“latest”：`release == latest` 就输出“最新”，其余一律“可更新”。`service_needs_update()`（旧版 87–95 行）也以本地值且用 `release != latest` 判断，连高于远端的版本也会被算作可更新。
+- 表格、指标和详情（旧版 1795–1844、1936–1939 行）在 `remote_server_release` 为空时回退到上述本地函数；`prepared_server_package()` 只有在一次远端下载成功后才写入它，显式 local 还会清空它。因此本地旧 zip 为 1.1.35、管理端/旧包为 1.1.35，或上次下载过 1.1.35 时，SSH 实际读到的已安装 v1.1.35 就与本地基准相等，被错误标成“最新”，即使公开仓库已发布 v1.1.36/v1.1.37。
+
+### 新设计与行为
+
+- `team_server_update.py` `resolve_server_status()` 是管理端状态的唯一远端版本来源。它并行调用既有 `resolve_gitee_release()` / `resolve_github_release()` 与 `download_server_release()`，对每个来源核对受信任清单/API、地址、大小、SHA-256、ZIP 完整性/安全边界和真实包内 `RELEASE`；临时包校验后立即清理。只有这些步骤全部通过的真实版本才进入候选。
+- 候选选择复用 `_select_latest_release()`：数值分段更高者胜出，数值相同固定选 Gitee，单源失败采用另一源，双源失败返回没有 `release` 的 `RemoteServerStatus`。该函数只读公开发布，不查询本地 zip、管理端 `APP_VERSION`、旧缓存或 `server_update_source`。
+- `RemoteServerStatusCache` 在守护线程中运行解析器；GUI 线程只读取缓存。窗口启动后后台刷新，之后定时检查过期；成功结果最多保留 300 秒，过期立即失效并在后台重查。只要开始刷新，旧“最新”立即移除并显示“正在核对远端…”。手动“刷新状态”会强制绕过缓存；若强制刷新到达时已有请求运行，完成后自动再查一次。解析器使用 8 秒元数据、15 秒包下载超时，两源并行，不占用 SSH 状态池或 GUI 事件循环。
+- `team_admin.py` 的 `service_version_presentation()` 是纯映射接缝：已安装版本沿用 `service_snapshot()` → `team_service.py --json status` 的 SSH `release`；分别产生 `v1.1.35 · 可更新至 v1.1.37`（琥珀）、`v1.1.37 · 最新`（绿，仅数值相等）、`v1.1.38 · 高于远端 v1.1.37`（蓝，不算可更新）、`v1.1.35 · 远端未知`（橙，双源失败/过期未核对）和 `已装版本未上报 · 远端 v1.1.37`（灰蓝，无法比较时不推断可更新）。`ServiceItemDelegate` 按独立 kind 绘制颜色，不再靠字符串里是否含“最新/可更新”猜状态。
+- 工具提示显示当前已安装版本、采用的远端来源、实际核对结果（如 `Gitee release-assets v1.1.37；GitHub v1.1.36` 或 `GitHub 失败`），双源失败时明确写“未知/无法获取”及不会用本地 zip/客户端版本/旧缓存代替。详情对话框共用同一映射。
+- `server_update_source` 的 `auto`/`gitee`/`github`/`url`/`local` 更新行为保持原样；它只决定“更新服务端”选用哪个包。状态列始终同时比较两公开来源，所以显式 local 或残留旧 zip 不会污染“远端最新”；实际点击更新仍按所配置来源执行。
+
+### v1.1.37 自动化覆盖
+
+`test_team.py` 新增并运行：两源真实包校验及摘要/大小/超时核对；Gitee/GitHub 版本不同时双向选更高者、同版本及数值等价版本固定选 Gitee、1.1.10 > 1.1.9；单源失败回退；双源失败返回未知且不查询本地旧 zip；清单版本与包内 `RELEASE` 不一致时拒绝该源、双源都虚假时仍为未知；GitHub API 失败时经可信清单回退；版本比较边界；已装 1.1.35 对远端 1.1.36/1.1.37 均显示目标且不为最新、等于才最新、领先/非法/未上报/失败/待核对映射；缓存 TTL、强制刷新、过期重查、新版本变化、同线程防重入；阻塞解析器下 GUI 定时器仍响应、刷新中不显示旧最新、强制策略与显式更新源隔离；显式 local + 双源失败 + 本地旧 zip 的 GUI 结果仍为“远端未知”。
+
 调查基线：提交 `e589513e66958a6a396cb7ceebe7f93f113f8016`（`v1.1.35`），2026-12-26。以下旧代码行号均指这个基线。
 
 ## 基线调查结论

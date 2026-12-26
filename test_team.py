@@ -72,6 +72,93 @@ def server_package_bytes(version="2.4.0", server_code="new-good", service=None,
     return output.getvalue()
 
 
+def remote_release_opener(gitee=None, github=None):
+    """Build a thread-safe fake public release pair for server-status tests."""
+    import team_server_update
+
+    records = {}
+    payloads = {}
+    for source, spec in (("gitee", gitee), ("github", github)):
+        if spec is None:
+            continue
+        version = spec.get("version", "1.1.37")
+        package_version = spec.get("package_version", version)
+        archive = server_package_bytes(package_version)
+        digest = hashlib.sha256(archive).hexdigest()
+        records[source] = {
+            "version": version, "package_version": package_version,
+            "sha256": digest, "size": len(archive), "archive": archive,
+        }
+        if source == "gitee":
+            manifest = {
+                "version": version, "assets": {},
+                "server_package": {
+                    "url": team_server_update.GITEE_SERVER_URL,
+                    "sha256": digest, "size": len(archive),
+                },
+            }
+            payloads[team_server_update.GITEE_MANIFEST_URL] = json.dumps(
+                manifest).encode("utf8")
+            payloads[team_server_update.GITEE_SERVER_URL] = archive
+        else:
+            asset_url = (
+                "https://github.com/%s/releases/download/v%s/%s" %
+                (team_server_update.REPOSITORY, version,
+                 team_server_update.SERVER_PACKAGE_NAME))
+            api = {
+                "tag_name": "v" + version,
+                "assets": [{
+                    "name": team_server_update.SERVER_PACKAGE_NAME,
+                    "browser_download_url": asset_url,
+                    "size": len(archive), "digest": "sha256:" + digest,
+                }],
+            }
+            manifest = {
+                "version": version, "assets": {},
+                "server_package": {
+                    "url": asset_url, "sha256": digest, "size": len(archive),
+                },
+            }
+            payloads[team_server_update.GITHUB_LATEST_RELEASE_URL] = json.dumps(
+                api).encode("utf8")
+            payloads[team_server_update.GITHUB_MANIFEST_URL] = json.dumps(
+                manifest).encode("utf8")
+            payloads[asset_url] = archive
+
+    call_lock = threading.Lock()
+    calls = []
+
+    def opener(request, timeout=0):
+        url = request.full_url
+        with call_lock:
+            calls.append((url, timeout))
+        gitee_failures = set((gitee or {}).get("fail", ()))
+        github_failures = set((github or {}).get("fail", ()))
+        if url == team_server_update.GITEE_MANIFEST_URL:
+            if gitee is None or "manifest" in gitee_failures:
+                raise OSError("gitee manifest unavailable")
+            return MemoryResponse(payloads[url], content_type="application/json")
+        if url == team_server_update.GITEE_SERVER_URL:
+            if gitee is None or "package" in gitee_failures:
+                raise OSError("gitee package unavailable")
+            return MemoryResponse(payloads[url])
+        if url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+            if github is None or "api" in github_failures:
+                raise OSError("github api unavailable")
+            return MemoryResponse(payloads[url], content_type="application/json")
+        if url == team_server_update.GITHUB_MANIFEST_URL:
+            if github is None or "manifest" in github_failures:
+                raise OSError("github manifest unavailable")
+            return MemoryResponse(payloads[url], content_type="application/json")
+        if url in payloads:
+            if github is not None and "package" in github_failures:
+                raise OSError("github package unavailable")
+            return MemoryResponse(payloads[url])
+        raise AssertionError("unexpected request: %s" % url)
+
+    return opener, calls, records
+
+
 def test_service_source(version="2.4.0", slow=False):
     return '''import pathlib, sys, time
 RELEASE = "%s"
@@ -658,6 +745,488 @@ class Validation(unittest.TestCase):
                 self.assertEqual(calls[0], team_server_update.GITEE_MANIFEST_URL)
                 self.assertIn(team_server_update.GITHUB_LATEST_RELEASE_URL, calls)
 
+    def test_remote_status_verifies_both_packages_and_selects_latest(self):
+        import team_server_update
+
+        cases = [
+            ("1.1.36", "1.1.37", "github", "1.1.37"),
+            ("1.1.37", "1.1.36", "gitee", "1.1.37"),
+            ("1.1.37", "1.1.37", "gitee", "1.1.37"),
+            ("1.1.37", "1.1.37.0", "gitee", "1.1.37"),
+            ("1.1.9", "1.1.10", "github", "1.1.10"),
+        ]
+        for gitee_version, github_version, source, version in cases:
+            with self.subTest(gitee=gitee_version, github=github_version):
+                opener, calls, records = remote_release_opener(
+                    {"version": gitee_version}, {"version": github_version})
+                status = team_server_update.resolve_server_status(
+                    opener=opener, metadata_timeout=3, download_timeout=4)
+                self.assertTrue(status.available)
+                self.assertEqual((status.source, status.version), (source, version))
+                checks = {check.source: check for check in status.sources}
+                self.assertTrue(checks["gitee"].available)
+                self.assertTrue(checks["github"].available)
+                for name in ("gitee", "github"):
+                    release = checks[name].release
+                    self.assertEqual(release.version, records[name]["package_version"])
+                    self.assertEqual(release.sha256, records[name]["sha256"])
+                    self.assertEqual(release.size, records[name]["size"])
+                urls = {url for url, timeout in calls}
+                gitee_urls = {
+                    team_server_update.GITEE_MANIFEST_URL,
+                    team_server_update.GITEE_SERVER_URL,
+                }
+                github_urls = {
+                    team_server_update.GITHUB_LATEST_RELEASE_URL,
+                    "https://github.com/%s/releases/download/v%s/%s" %
+                    (team_server_update.REPOSITORY, github_version,
+                     team_server_update.SERVER_PACKAGE_NAME),
+                }
+                self.assertTrue((gitee_urls | github_urls).issubset(urls))
+                for url, timeout in calls:
+                    if url in (team_server_update.GITEE_MANIFEST_URL,
+                               team_server_update.GITHUB_LATEST_RELEASE_URL,
+                               team_server_update.GITHUB_MANIFEST_URL):
+                        self.assertEqual(timeout, 3)
+                    else:
+                        self.assertEqual(timeout, 4)
+
+    def test_remote_status_falls_back_and_both_fail_is_unknown_without_local_zip(self):
+        import tempfile
+        from pathlib import Path
+        import team_server_update
+
+        opener, unused, records = remote_release_opener(
+            {"version": "1.1.36", "fail": ("manifest",)},
+            {"version": "1.1.37"})
+        status = team_server_update.resolve_server_status(opener=opener)
+        self.assertEqual((status.source, status.version), ("github", "1.1.37"))
+        checks = {check.source: check for check in status.sources}
+        self.assertFalse(checks["gitee"].available)
+        self.assertTrue(checks["gitee"].error)
+        self.assertEqual(checks["github"].release.sha256,
+                         records["github"]["sha256"])
+
+        opener, unused, records = remote_release_opener(
+            {"version": "1.1.37"},
+            {"version": "1.1.36", "fail": ("api", "manifest")})
+        status = team_server_update.resolve_server_status(opener=opener)
+        self.assertEqual((status.source, status.version), ("gitee", "1.1.37"))
+        checks = {check.source: check for check in status.sources}
+        self.assertFalse(checks["github"].available)
+        self.assertEqual(checks["gitee"].release.sha256,
+                         records["gitee"]["sha256"])
+
+        original_locator = team_server_update.locate_local_server_package
+        local_lookups = []
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                local_zip = Path(folder) / "adb-team-server.zip"
+                local_zip.write_bytes(server_package_bytes("1.1.35"))
+                team_server_update.locate_local_server_package = (
+                    lambda: local_lookups.append(True) or local_zip)
+                opener, calls, unused = remote_release_opener(
+                    {"version": "1.1.37", "fail": ("manifest",)},
+                    {"version": "1.1.37", "fail": ("api", "manifest")})
+                status = team_server_update.resolve_server_status(opener=opener)
+                self.assertFalse(status.available)
+                self.assertEqual(status.version, "")
+                self.assertIsNone(status.release)
+                self.assertIn("Gitee", status.error)
+                self.assertIn("GitHub", status.error)
+                self.assertEqual(local_lookups, [])
+                self.assertNotIn(team_server_update.GITEE_SERVER_URL,
+                                 {url for url, timeout in calls})
+                self.assertTrue(local_zip.is_file())
+        finally:
+            team_server_update.locate_local_server_package = original_locator
+
+    def test_remote_status_uses_real_package_release_and_github_manifest_fallback(self):
+        import team_server_update
+
+        opener, unused, records = remote_release_opener(
+            {"version": "1.1.37", "package_version": "1.1.36"},
+            {"version": "1.1.37"})
+        status = team_server_update.resolve_server_status(opener=opener)
+        checks = {check.source: check for check in status.sources}
+        self.assertFalse(checks["gitee"].available)
+        self.assertIn("不一致", checks["gitee"].error)
+        self.assertEqual((status.source, status.version), ("github", "1.1.37"))
+        self.assertEqual(checks["github"].release.sha256,
+                         records["github"]["sha256"])
+
+        opener, unused, unused_records = remote_release_opener(
+            {"version": "1.1.37", "package_version": "1.1.35"},
+            {"version": "1.1.37", "package_version": "1.1.36"})
+        status = team_server_update.resolve_server_status(opener=opener)
+        self.assertFalse(status.available)
+        self.assertIsNone(status.release)
+        for check in status.sources:
+            self.assertFalse(check.available)
+            self.assertIn("不一致", check.error)
+
+        opener, calls, records = remote_release_opener(
+            {"version": "1.1.37"},
+            {"version": "1.1.37", "fail": ("api",)})
+        status = team_server_update.resolve_server_status(opener=opener)
+        self.assertEqual((status.source, status.version), ("gitee", "1.1.37"))
+        checks = {check.source: check for check in status.sources}
+        self.assertTrue(checks["github"].available)
+        self.assertEqual(checks["github"].release.sha256,
+                         records["github"]["sha256"])
+        urls = {url for url, timeout in calls}
+        self.assertIn(team_server_update.GITHUB_LATEST_RELEASE_URL, urls)
+        self.assertIn(team_server_update.GITHUB_MANIFEST_URL, urls)
+
+    def test_server_version_boundaries_and_gui_status_mapping(self):
+        import team_admin
+        import team_server_update
+
+        compare = team_server_update.compare_versions
+        self.assertEqual(compare("1.1.9", "1.1.10"), -1)
+        self.assertEqual(compare("1.1.10", "1.1.9"), 1)
+        self.assertEqual(compare("1.1.37", "v1.1.37.0"), 0)
+        self.assertEqual(compare("2.0", "1.99.99"), 1)
+        self.assertIsNone(compare("1.2.3.4", "1.2.3.4.0"))
+        self.assertIsNone(compare("dev", "1.1.37"))
+        self.assertIsNone(compare("", "1.1.37"))
+
+        def status(version, source="gitee"):
+            url = (team_server_update.GITEE_SERVER_URL if source == "gitee" else
+                   "https://github.com/Jacob0127/AdbTeam/releases/download/v%s/%s" %
+                   (version, team_server_update.SERVER_PACKAGE_NAME))
+            release = team_server_update.ServerRelease(
+                version, source, url, "a" * 64, 2048)
+            other = "github" if source == "gitee" else "gitee"
+            return team_server_update.RemoteServerStatus(
+                release, (team_server_update.SourceCheck(source, release),
+                          team_server_update.SourceCheck(other, error="源失败")))
+
+        for remote_version in ("1.1.36", "1.1.37"):
+            state = {"state": "运行中", "release": "1.1.35"}
+            value = status(remote_version)
+            view = team_admin.service_version_presentation(state, value)
+            self.assertEqual(view.text,
+                             "v1.1.35 · 可更新至 v%s" % remote_version)
+            self.assertEqual(view.kind, "update")
+            self.assertTrue(team_admin.service_needs_update(state, value))
+            self.assertIn("低于远端", view.tooltip)
+            self.assertIn("v%s" % remote_version, view.tooltip)
+            self.assertNotIn("最新", view.text)
+
+        equal = {"state": "运行中", "release": "1.1.37"}
+        view = team_admin.service_version_presentation(equal, status("1.1.37.0"))
+        self.assertEqual((view.text, view.kind), ("v1.1.37 · 最新", "latest"))
+        self.assertFalse(team_admin.service_needs_update(equal, status("1.1.37.0")))
+
+        ahead = {"state": "离线", "release": "1.1.38"}
+        view = team_admin.service_version_presentation(ahead, status("1.1.37"))
+        self.assertEqual(view.text, "v1.1.38 · 高于远端 v1.1.37")
+        self.assertEqual(view.kind, "ahead")
+        self.assertFalse(team_admin.service_needs_update(ahead, status("1.1.37")))
+        self.assertIn("不标记可更新", view.tooltip)
+
+        invalid = {"state": "运行中", "release": "development"}
+        view = team_admin.service_version_presentation(invalid, status("1.1.37"))
+        self.assertEqual(view.kind, "installed_unknown")
+        self.assertIn("无法解析", view.text)
+        self.assertNotIn("最新", view.text)
+        self.assertFalse(team_admin.service_needs_update(invalid, status("1.1.37")))
+
+        missing = {"state": "运行中", "release": ""}
+        view = team_admin.service_version_presentation(missing, status("1.1.37"))
+        self.assertEqual(view.text, "已装版本未上报 · 远端 v1.1.37")
+        self.assertNotIn("最新", view.text)
+
+        failed = team_server_update.RemoteServerStatus(
+            None, (team_server_update.SourceCheck("gitee", error="Gitee 超时"),
+                   team_server_update.SourceCheck("github", error="GitHub 403")))
+        view = team_admin.service_version_presentation(
+            {"state": "运行中", "release": "1.1.35"}, failed)
+        self.assertEqual((view.text, view.kind), ("v1.1.35 · 远端未知", "unknown"))
+        self.assertIn("不会用本地 zip", view.tooltip)
+        self.assertFalse(team_admin.service_needs_update(
+            {"state": "运行中", "release": "1.1.35"}, failed))
+
+        pending = team_admin.service_version_presentation(
+            {"state": "运行中", "release": "1.1.35"}, None, checking=True)
+        self.assertEqual(pending.text, "v1.1.35 · 正在核对远端…")
+        self.assertEqual(pending.kind, "pending")
+        self.assertNotIn("最新", pending.text)
+
+    def test_remote_status_cache_expires_force_refresh_and_detects_new_release(self):
+        import team_server_update
+
+        def status(version):
+            archive = server_package_bytes(version)
+            release = team_server_update.ServerRelease(
+                version, "gitee", team_server_update.GITEE_SERVER_URL,
+                hashlib.sha256(archive).hexdigest(), len(archive))
+            return team_server_update.RemoteServerStatus(
+                release, (team_server_update.SourceCheck("gitee", release),))
+
+        now = [0.0]
+        answers = [status("1.1.36"), status("1.1.37"), status("1.1.38")]
+        calls = []
+
+        def resolver():
+            calls.append(len(now))
+            return answers[len(calls) - 1]
+
+        cache = team_server_update.RemoteServerStatusCache(
+            resolver=resolver, ttl=300, clock=lambda: now[0])
+        self.assertTrue(cache.refresh_async())
+        wait_until(lambda: not cache.refreshing)
+        self.assertEqual(cache.status().version, "1.1.36")
+        self.assertAlmostEqual(cache.expires_in(), 300.0)
+        self.assertFalse(cache.refresh_async())
+        self.assertEqual(len(calls), 1)
+
+        now[0] = 10.0
+        self.assertTrue(cache.refresh_async(force=True))
+        wait_until(lambda: not cache.refreshing)
+        self.assertEqual(cache.status().version, "1.1.37")
+        self.assertEqual(len(calls), 2)
+
+        now[0] = 309.0
+        self.assertEqual(cache.status().version, "1.1.37")
+        self.assertAlmostEqual(cache.expires_in(), 1.0)
+        self.assertFalse(cache.refresh_async())
+        now[0] = 311.0
+        self.assertIsNone(cache.status())
+        self.assertEqual(cache.expires_in(), 0.0)
+        self.assertTrue(cache.refresh_async())
+        wait_until(lambda: not cache.refreshing)
+        self.assertEqual(cache.status().version, "1.1.38")
+        self.assertEqual(len(calls), 3)
+
+        entered = threading.Event()
+        release = threading.Event()
+        slow_calls = []
+
+        def blocking_resolver():
+            slow_calls.append(True)
+            entered.set()
+            release.wait(3)
+            return status("1.1.37")
+
+        slow = team_server_update.RemoteServerStatusCache(resolver=blocking_resolver)
+        started = time.monotonic()
+        self.assertTrue(slow.refresh_async())
+        self.assertLess(time.monotonic() - started, .25)
+        self.assertTrue(entered.wait(1))
+        self.assertTrue(slow.refreshing)
+        self.assertIsNone(slow.status())
+        self.assertFalse(slow.refresh_async(force=True))
+        release.set()
+        wait_until(lambda: not slow.refreshing)
+        self.assertEqual(slow.status().version, "1.1.37")
+        self.assertEqual(len(slow_calls), 2)
+
+    def test_admin_remote_status_refresh_is_background_and_source_config_does_not_pollute(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+        import team_server_update
+
+        app = QApplication.instance() or QApplication([])
+        entered = threading.Event()
+        released = threading.Event()
+        resolver_calls = []
+        local_lookups = []
+        release = team_server_update.ServerRelease(
+            "1.1.37", "gitee", team_server_update.GITEE_SERVER_URL,
+            "c" * 64, 4096)
+        verified = team_server_update.RemoteServerStatus(
+            release,
+            (team_server_update.SourceCheck("gitee", release),
+             team_server_update.SourceCheck("github", error="模拟回退")))
+
+        def blocking_resolver():
+            resolver_calls.append(time.monotonic())
+            entered.set()
+            released.wait(4)
+            return verified
+
+        original_resolver = team_admin.resolve_server_status
+        original_locator = team_admin.server_package_path
+        window = None
+        try:
+            def forbidden_local_lookup():
+                local_lookups.append(True)
+                raise AssertionError("远端状态不应查询本地 zip")
+
+            team_admin.resolve_server_status = blocking_resolver
+            team_admin.server_package_path = forbidden_local_lookup
+            window = team_admin.MainWindow(offline=True)
+            window.settings["options"]["server_update_source"] = "local"
+            window.cfg["servers"] = [
+                {"name": "old-35", "host": "127.0.0.1", "ssh_user": "one",
+                 "ssh_port": 22, "api_port": 8000},
+                {"name": "old-36", "host": "127.0.0.2", "ssh_user": "two",
+                 "ssh_port": 22, "api_port": 8000},
+                {"name": "current", "host": "127.0.0.3", "ssh_user": "three",
+                 "ssh_port": 22, "api_port": 8000},
+            ]
+            window.service_states = {
+                0: {"state": "运行中", "pid": 11, "ports": 3, "free": 2,
+                    "used": 1, "detail": "ok", "release": "1.1.35", "leases": []},
+                1: {"state": "运行中", "pid": 12, "ports": 3, "free": 3,
+                    "used": 0, "detail": "ok", "release": "1.1.36", "leases": []},
+                2: {"state": "运行中", "pid": 13, "ports": 3, "free": 3,
+                    "used": 0, "detail": "ok", "release": "1.1.37", "leases": []},
+            }
+            window.refresh_profiles()
+            window.render_service_table()
+            window.render_service_metrics()
+            self.assertEqual(window.service_table.item(0, 2).text(),
+                             "v1.1.35 · 远端未知")
+            self.assertNotIn("最新", window.service_table.item(0, 2).text())
+
+            ticks = []
+            started_at = time.monotonic()
+            self.assertTrue(window.refresh_remote_server_status(force=True))
+            self.assertLess(time.monotonic() - started_at, .25)
+            self.assertTrue(entered.wait(1))
+            QTimer.singleShot(0, lambda: ticks.append(time.monotonic()))
+            QTest.qWait(80)
+            self.assertEqual(len(ticks), 1)
+            self.assertTrue(window.remote_status_cache.refreshing)
+            self.assertEqual(local_lookups, [])
+            self.assertEqual(window.service_table.item(0, 2).text(),
+                             "v1.1.35 · 正在核对远端…")
+            self.assertEqual(window.service_table.item(1, 2).text(),
+                             "v1.1.36 · 正在核对远端…")
+            self.assertEqual(window.service_table.item(2, 2).text(),
+                             "v1.1.37 · 正在核对远端…")
+
+            released.set()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline and (
+                    window.remote_server_status is None or
+                    window.remote_status_cache.refreshing):
+                QTest.qWait(20)
+            self.assertEqual(window.remote_server_status.version, "1.1.37")
+            self.assertEqual(window.service_table.item(0, 2).text(),
+                             "v1.1.35 · 可更新至 v1.1.37")
+            self.assertEqual(window.service_table.item(1, 2).text(),
+                             "v1.1.36 · 可更新至 v1.1.37")
+            self.assertEqual(window.service_table.item(2, 2).text(),
+                             "v1.1.37 · 最新")
+            self.assertEqual(window.service_metrics["outdated"].text(), "2")
+            role = int(team_admin.Qt.ItemDataRole.UserRole) + 1
+            self.assertEqual(window.service_table.item(0, 2).data(role), "update")
+            self.assertEqual(window.service_table.item(1, 2).data(role), "update")
+            self.assertEqual(window.service_table.item(2, 2).data(role), "latest")
+            self.assertIn("远端最新 v1.1.37",
+                          window.service_table.item(0, 2).toolTip())
+            self.assertIn("低于远端",
+                          window.service_table.item(0, 2).toolTip())
+            self.assertEqual(len(resolver_calls), 1)
+            self.assertEqual(local_lookups, [])
+
+            # Source settings control the updater; status remains the verified remote latest.
+            for configured_source in ("auto", "gitee", "github", "url", "local"):
+                window.settings["options"]["server_update_source"] = configured_source
+                window.render_service_table()
+                self.assertEqual(window.service_table.item(0, 2).text(),
+                                 "v1.1.35 · 可更新至 v1.1.37")
+                self.assertNotIn("最新", window.service_table.item(0, 2).text())
+            self.assertFalse(window.refresh_remote_server_status(force=False))
+            self.assertEqual(len(resolver_calls), 1)
+
+            manual_calls = []
+            window.run_service_action = (
+                lambda action, indexes, *args, **kwargs:
+                manual_calls.append((action, list(indexes))))
+            window.refresh_services()
+            self.assertEqual(manual_calls, [(None, [0, 1, 2])])
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline and (
+                    len(resolver_calls) < 2 or
+                    window.remote_status_cache.refreshing):
+                QTest.qWait(20)
+            self.assertEqual(len(resolver_calls), 2)
+            self.assertEqual(window.remote_status_cache.status().version, "1.1.37")
+        finally:
+            released.set()
+            team_admin.resolve_server_status = original_resolver
+            team_admin.server_package_path = original_locator
+            if window is not None:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and window.remote_status_cache.refreshing:
+                    QTest.qWait(20)
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
+    def test_admin_service_status_both_sources_fail_is_unknown_with_local_zip(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import tempfile
+        from pathlib import Path
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+        import team_server_update
+
+        app = QApplication.instance() or QApplication([])
+        failed = team_server_update.RemoteServerStatus(
+            None,
+            (team_server_update.SourceCheck("gitee", error="Gitee 超时"),
+             team_server_update.SourceCheck("github", error="GitHub 403")))
+        original_resolver = team_admin.resolve_server_status
+        original_locator = team_admin.server_package_path
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                old_zip = Path(folder) / "adb-team-server.zip"
+                old_zip.write_bytes(server_package_bytes("1.1.35"))
+                local_lookups = []
+                team_admin.resolve_server_status = lambda: failed
+                team_admin.server_package_path = (
+                    lambda: local_lookups.append(True) or old_zip)
+                window = team_admin.MainWindow(offline=True)
+                window.settings["options"]["server_update_source"] = "local"
+                window.cfg["servers"] = [{
+                    "name": "old-35", "host": "127.0.0.1", "ssh_user": "one",
+                    "ssh_port": 22, "api_port": 8000}]
+                window.service_states = {
+                    0: {"state": "运行中", "pid": 11, "ports": 3, "free": 2,
+                        "used": 1, "detail": "ok", "release": "1.1.35",
+                        "leases": []},
+                }
+                window.refresh_profiles()
+                window.render_service_table()
+                window.render_service_metrics()
+                window.refresh_remote_server_status(force=True)
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline and (
+                        window.remote_server_status is None or
+                        window.remote_status_cache.refreshing):
+                    QTest.qWait(20)
+                self.assertFalse(window.remote_server_status.available)
+                self.assertIsNone(window.remote_status_cache.status().release)
+                text = window.service_table.item(0, 2).text()
+                self.assertEqual(text, "v1.1.35 · 远端未知")
+                self.assertNotIn("最新", text)
+                self.assertEqual(window.service_table.item(0, 2).data(
+                    int(team_admin.Qt.ItemDataRole.UserRole) + 1), "unknown")
+                tooltip = window.service_table.item(0, 2).toolTip()
+                self.assertIn("无法获取", tooltip)
+                self.assertIn("不会用本地 zip", tooltip)
+                self.assertEqual(window.service_metrics["outdated"].text(), "0")
+                self.assertEqual(local_lookups, [])
+                self.assertTrue(old_zip.is_file())
+        finally:
+            team_admin.resolve_server_status = original_resolver
+            team_admin.server_package_path = original_locator
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_remote_checks_expected_version_and_package_release(self):
         import team_server_update
 
@@ -928,7 +1497,6 @@ class Validation(unittest.TestCase):
                 self.assertEqual(len(source_calls), 1)
                 self.assertEqual(source_calls[0][0], "auto")
                 self.assertEqual(download_calls, [release])
-                self.assertEqual(window.remote_server_release, "9.2.0")
                 self.assertIn("Gitee release-assets", confirmations[0])
                 self.assertNotIn("本地离线包", confirmations[0])
                 window.cleanup_prepared_package()
@@ -1204,7 +1772,6 @@ class Validation(unittest.TestCase):
                 calls.append((action, list(indexes), confirmed, package_path)))
             window.update_all_server_packages()
             self.assertEqual(calls, [("update", [0], True, package)])
-            self.assertEqual(window.remote_server_release, "2.4.4")
             self.assertIn("Gitee release-assets", confirmations[0])
             self.assertIn("版本：v2.4.4", confirmations[0])
             self.assertIn("SHA-256：" + "a" * 64, confirmations[0])
@@ -1735,7 +2302,7 @@ class Validation(unittest.TestCase):
         original_thread = team_admin.threading.Thread
         original_executor = team_admin.ThreadPoolExecutor
         original_signals = team_admin.Signals
-        original_latest = team_admin.latest_server_release
+        original_cache = team_admin.RemoteServerStatusCache
         window = None
         try:
             queue_class = original_signals
@@ -1754,7 +2321,26 @@ class Validation(unittest.TestCase):
             team_admin.threading.Thread = InlineThread
             team_admin.ThreadPoolExecutor = InlineExecutor
             team_admin.Signals = DirectSignals
-            team_admin.latest_server_release = lambda: "1.1.28"
+            import team_server_update
+            remote_release = team_server_update.ServerRelease(
+                "1.1.28", "gitee", team_server_update.GITEE_SERVER_URL, "a" * 64, 2048)
+            static_status = team_server_update.RemoteServerStatus(
+                remote_release,
+                (team_server_update.SourceCheck("gitee", remote_release),
+                 team_server_update.SourceCheck("github", error="测试固定结果")))
+
+            class StaticCache:
+                refreshing = False
+                def add_listener(self, callback):
+                    pass
+                def status(self):
+                    return static_status
+                def expires_in(self):
+                    return None
+                def refresh_async(self, force=False):
+                    return False
+
+            team_admin.RemoteServerStatusCache = lambda **kwargs: StaticCache()
             team_admin.service_snapshot = lambda profile: {
                 "state": "运行中", "pid": 99, "ports": 3, "free": 2, "used": 1,
                 "detail": "HTTP 管理接口正常", "release": "1.1.28",
@@ -1782,7 +2368,8 @@ class Validation(unittest.TestCase):
             window.toggle_select_all_profiles()
             self.assertFalse(any(box.isChecked() for box in window.server_checks))
             self.assertEqual(window.select_all_button.text(), "全选")
-            self.assertEqual(window.service_table.item(0, 2).text(), "v1.1.27 · 可更新")
+            self.assertEqual(window.service_table.item(0, 2).text(),
+                             "v1.1.27 · 可更新至 v1.1.28")
             self.assertEqual(window.service_table.item(1, 2).text(), "v1.1.28 · 最新")
             self.assertEqual(window.service_metrics["outdated"].text(), "1")
             old_state = dict(window.service_states[0])
@@ -1802,7 +2389,7 @@ class Validation(unittest.TestCase):
             team_admin.threading.Thread = original_thread
             team_admin.ThreadPoolExecutor = original_executor
             team_admin.Signals = original_signals
-            team_admin.latest_server_release = original_latest
+            team_admin.RemoteServerStatusCache = original_cache
             if window is not None:
                 window.closing = True
                 window.hide()
@@ -2865,8 +3452,10 @@ class Validation(unittest.TestCase):
                                   team_admin.ServiceItemDelegate)
             self.assertFalse(window.service_table.showGrid())
             self.assertEqual(window.service_table.columnCount(), 10)
-            self.assertEqual(window.service_table.item(0, 2).text(), "旧版 · 可更新")
-            self.assertIn("可更新", window.service_table.item(0, 2).toolTip())
+            self.assertEqual(window.service_table.item(0, 2).text(),
+                             "已装版本未上报 · 远端未知")
+            self.assertIn("无法判断是否最新",
+                          window.service_table.item(0, 2).toolTip())
             table_header.resizeSection(0, 210)
             self.assertEqual(window.service_table.columnWidth(0), 210)
             header_buttons = (window.service_refresh, window.service_package_update,

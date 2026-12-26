@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "服务端更新默认以远端最新发布为准：同时比较 Gitee 与 GitHub 的可校验版本，同版本优先 Gitee，单源失败自动回退另一源，本地离线包仅显式启用。完整更新日志继续写入 client.log 和 client-update.log。更新后会显示 1.1.36。"
+          $notes = "服务端状态与更新默认以公开远端最新为准：管理端服务状态在后台同时核对 Gitee 与 GitHub 的最新可校验服务端包，按真实包内 RELEASE 择优并显示已装版本、最新或可更新目标；双源失败显示远端未知，不会用本地 zip、旧缓存或客户端版本误标最新。服务端更新保持数值版本更高者优先、同版优先 Gitee、单源失败回退另一源，本地离线包仅显式启用。完整更新日志继续写入 client.log 和 client-update.log。更新后会显示 $version。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

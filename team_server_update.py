@@ -16,9 +16,12 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -41,6 +44,9 @@ MAX_API_RESPONSE_SIZE = (((MAX_DOWNLOAD_SIZE + 2) // 3) * 4
                          + MAX_MANIFEST_SIZE)
 METADATA_TIMEOUT = 20.0
 DOWNLOAD_TIMEOUT = 60.0
+STATUS_METADATA_TIMEOUT = 8.0
+STATUS_DOWNLOAD_TIMEOUT = 15.0
+DEFAULT_STATUS_CACHE_TTL = 300.0
 READ_CHUNK_SIZE = 256 * 1024
 HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+){0,3}$")
@@ -76,6 +82,44 @@ class ServerRelease:
     metadata_url: str = ""
 
 
+@dataclasses.dataclass(frozen=True)
+class SourceCheck:
+    """One public release source's verified server package, or its failure."""
+    source: str
+    release: ServerRelease | None = None
+    error: str = ""
+
+    @property
+    def available(self):
+        return self.release is not None
+
+
+@dataclasses.dataclass(frozen=True)
+class RemoteServerStatus:
+    """Read-only result of checking both public server release sources."""
+    release: ServerRelease | None
+    sources: tuple[SourceCheck, ...]
+    checked_at: float = 0.0
+
+    @property
+    def available(self):
+        return self.release is not None
+
+    @property
+    def version(self):
+        return self.release.version if self.release is not None else ""
+
+    @property
+    def source(self):
+        return self.release.source if self.release is not None else ""
+
+    @property
+    def error(self):
+        return "；".join("%s：%s" % (SOURCE_LABELS.get(check.source, check.source),
+                                     check.error)
+                          for check in self.sources if check.error)
+
+
 def normalize_version(value):
     text = str(value or "").strip()
     if text[:1].lower() == "v":
@@ -89,6 +133,34 @@ def _version_key(value):
     """Return a numeric key so 1.1.10 sorts after 1.1.9."""
     parts = [int(part) for part in normalize_version(value).split(".")]
     return tuple(parts + [0] * (4 - len(parts)))
+
+
+def compare_versions(left, right):
+    """Numeric comparison matching release selection; None means invalid input."""
+    try:
+        left_key = _version_key(left)
+        right_key = _version_key(right)
+    except ServerUpdateError:
+        return None
+    return (left_key > right_key) - (left_key < right_key)
+
+
+def _select_latest_release(gitee=None, github=None):
+    """Pick the higher verified version; ties deterministically prefer Gitee."""
+    if gitee is None and github is None:
+        return None, ""
+    if gitee is None:
+        return github, "only_github"
+    if github is None:
+        return gitee, "only_gitee"
+    if _version_key(github.version) > _version_key(gitee.version):
+        return github, "higher_github"
+    return gitee, "higher_or_tie_gitee"
+
+
+def select_latest_server_release(gitee=None, github=None):
+    """Public seam for deterministic selection of already-verified releases."""
+    return _select_latest_release(gitee, github)[0]
 
 
 def verify_release_version(actual_version, expected_version=""):
@@ -517,16 +589,11 @@ def resolve_server_release(source="auto", direct_url="", sha256="", version="",
             raise ServerUpdateError(
                 "无法从 Gitee 或 GitHub 获取可校验的服务端更新包（%s）" %
                 "；".join(errors))
-        if gitee is None:
-            release = github
-        elif github is None:
-            release = gitee
-        elif _version_key(github.version) > _version_key(gitee.version):
-            release = github
+        release, choice = _select_latest_release(gitee, github)
+        if choice == "higher_github":
             LOG.info("两源最新版本不同，选择数值更高的 GitHub version=%s；Gitee version=%s",
                      github.version, gitee.version)
-        else:
-            release = gitee
+        elif choice == "higher_or_tie_gitee":
             LOG.info("两源同版本或 Gitee 数值更高，按确定性优先级选择 Gitee version=%s；GitHub version=%s",
                      gitee.version, github.version)
         LOG.info("使用服务端发布源 source=%s version=%s size=%s",
@@ -653,6 +720,182 @@ def cleanup_server_package(package_path, info):
     if (folder.name.startswith("adb-team-server-") and
             package.parent == folder and package.name == SERVER_PACKAGE_NAME):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _probe_release_source(source, opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
+                          download_timeout=STATUS_DOWNLOAD_TIMEOUT):
+    """Resolve, download, verify, and discard one public server package."""
+    if source == "gitee":
+        release = resolve_gitee_release(opener=opener, timeout=metadata_timeout)
+    elif source == "github":
+        release = resolve_github_release(opener=opener, timeout=metadata_timeout)
+    else:
+        raise ServerUpdateError("未知的服务端状态来源")
+    package = None
+    info = {}
+    try:
+        package, info = download_server_release(
+            release, opener=opener, timeout=download_timeout)
+        actual = verify_release_version(info.get("release"), release.version)
+        return dataclasses.replace(
+            release, version=actual,
+            sha256=_normalize_hash(info.get("sha256") or release.sha256),
+            size=int(info.get("size") or release.size or 0))
+    finally:
+        if package is not None:
+            cleanup_server_package(package, info)
+
+
+def _check_error_text(exc):
+    message = str(exc).strip()
+    if message:
+        return message
+    return type(exc).__name__
+
+
+def resolve_server_status(opener=None, metadata_timeout=STATUS_METADATA_TIMEOUT,
+                          download_timeout=STATUS_DOWNLOAD_TIMEOUT):
+    """Check Gitee and GitHub in parallel and verify each real package RELEASE.
+
+    A source only counts when its manifest/API record, size, SHA-256, safe ZIP
+    structure, and embedded team_service.RELEASE all validate. Failures never
+    raise from this read-only status operation; they are returned for display.
+    """
+    started = time.time()
+    checks = [None, None]
+    with ThreadPoolExecutor(max_workers=2,
+                            thread_name_prefix="adb-team-status") as executor:
+        jobs = {
+            executor.submit(_probe_release_source, "gitee", opener,
+                            metadata_timeout, download_timeout): (0, "gitee"),
+            executor.submit(_probe_release_source, "github", opener,
+                            metadata_timeout, download_timeout): (1, "github"),
+        }
+        for future in as_completed(jobs):
+            position, source = jobs[future]
+            try:
+                verified = future.result()
+            except Exception as exc:
+                checks[position] = SourceCheck(source, error=_check_error_text(exc))
+                LOG.warning("%s 服务端状态校验失败：%s",
+                            SOURCE_LABELS.get(source, source), _check_error_text(exc))
+            else:
+                checks[position] = SourceCheck(source, release=verified)
+                LOG.info("%s 服务端状态校验通过 version=%s size=%s sha256=%s",
+                         SOURCE_LABELS.get(source, source), verified.version,
+                         verified.size, verified.sha256)
+    gitee = checks[0].release if checks[0] is not None else None
+    github = checks[1].release if checks[1] is not None else None
+    selected, choice = _select_latest_release(gitee, github)
+    if selected is not None:
+        if choice == "higher_github":
+            LOG.info("服务状态采用数值更高的 GitHub version=%s；Gitee version=%s",
+                     github.version, gitee.version)
+        elif choice == "higher_or_tie_gitee":
+            LOG.info("服务状态采用 Gitee version=%s（同版本优先 Gitee）；GitHub version=%s",
+                     gitee.version, github.version)
+    return RemoteServerStatus(selected, tuple(check for check in checks if check is not None),
+                              checked_at=started)
+
+
+class RemoteServerStatusCache:
+    """Thread-safe, expiring cache that runs remote verification off the GUI thread."""
+
+    def __init__(self, resolver=None, ttl=DEFAULT_STATUS_CACHE_TTL, clock=time.monotonic):
+        self.resolver = resolver or resolve_server_status
+        self.ttl = max(0.0, float(ttl))
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._listeners = []
+        self._value = None
+        self._stored_at = None
+        self._refreshing = False
+        self._rerun = False
+
+    def add_listener(self, callback):
+        with self._lock:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+
+    def status(self):
+        """Return only an unexpired result; expired releases become unknown again."""
+        with self._lock:
+            if self._value is None or self._stored_at is None:
+                return None
+            if self.clock() - self._stored_at >= self.ttl:
+                return None
+            return self._value
+
+    def expires_in(self):
+        """Seconds until the stored result expires; None when nothing is stored."""
+        with self._lock:
+            if self._value is None or self._stored_at is None:
+                return None
+            return max(0.0, self.ttl - (self.clock() - self._stored_at))
+
+    @property
+    def refreshing(self):
+        with self._lock:
+            return self._refreshing
+
+    def refresh_async(self, force=False):
+        """Start background verification; return whether a worker was started."""
+        with self._lock:
+            now = self.clock()
+            fresh = (self._value is not None and self._stored_at is not None and
+                     now - self._stored_at < self.ttl)
+            if not force and fresh:
+                return False
+            if self._refreshing:
+                if force:
+                    self._rerun = True
+                return False
+            self._refreshing = True
+            # Never keep an old "latest" visible while a replacement is pending.
+            self._value = None
+            self._stored_at = None
+            thread = threading.Thread(
+                target=self._run, name="adb-team-remote-status", daemon=True)
+        try:
+            thread.start()
+        except Exception:
+            with self._lock:
+                self._refreshing = False
+            raise
+        return True
+
+    def _run(self):
+        while True:
+            try:
+                result = self.resolver()
+                if not isinstance(result, RemoteServerStatus):
+                    raise TypeError("服务端状态解析器返回值无效")
+            except Exception as exc:
+                LOG.warning("服务端状态后台刷新失败：%s", _check_error_text(exc))
+                result = RemoteServerStatus(
+                    None,
+                    (SourceCheck("gitee", error=_check_error_text(exc)),
+                     SourceCheck("github", error=_check_error_text(exc))),
+                    checked_at=time.time())
+            with self._lock:
+                self._value = result
+                self._stored_at = self.clock()
+                listeners = list(self._listeners)
+                rerun = self._rerun
+                self._rerun = False
+                if not rerun:
+                    self._refreshing = False
+                else:
+                    # A forced refresh arrived while this pass was running.
+                    self._value = None
+                    self._stored_at = None
+            for callback in listeners:
+                try:
+                    callback(result)
+                except Exception:
+                    LOG.exception("服务端状态监听器执行失败")
+            if not rerun:
+                return
 
 
 def _move_to_output(package_path, output):
