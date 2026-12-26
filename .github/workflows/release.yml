@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "客户端遇到 SSH 主机指纹变化时会显示旧指纹和服务器当前指纹，核对后可更新指纹并继续连接；取消则继续阻止登录。完整更新日志继续写入 client.log 和 client-update.log。更新后会显示 1.1.35。"
+          $notes = "服务端更新默认以远端最新发布为准：同时比较 Gitee 与 GitHub 的可校验版本，同版本优先 Gitee，单源失败自动回退另一源，本地离线包仅显式启用。完整更新日志继续写入 client.log 和 client-update.log。更新后会显示 1.1.36。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

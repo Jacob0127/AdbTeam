@@ -131,14 +131,14 @@ python3 team_server.py \
 }
 ```
 
-指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version`（或 CLI `--version`）可填期望版本（如 `1.1.35`）；填写后会同时核对所选更新源版本和压缩包内 `team_service.py` 的 `RELEASE`，任何不一致都会中止更新。
+指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version`（或 CLI `--version`）可填期望版本（如 `1.1.36`）；填写后会同时核对所选更新源版本和压缩包内 `team_service.py` 的 `RELEASE`，任何不一致都会中止更新。
 
 也可以用源码命令行完成同样的流程。以下命令只下载并校验，不连接服务器：
 
 ```powershell
 python team_server_update.py --source auto
 python team_server_update.py --source gitee --output dist\adb-team-server.zip
-python team_server_update.py --source local --version 1.1.35
+python team_server_update.py --source local --version 1.1.36
 ```
 
 加上 `--apply` 会读取 `~/.adb-team/admin.json` 并用 SSH 更新其中的服务器；`--server` 可按名称或主机地址筛选，可重复：
@@ -158,13 +158,13 @@ GitHub/Gitee API 的匿名额度不足或需要私有仓库权限时，可分别
 
 - 只接受固定仓库地址，或用户明确提供 SHA-256 的 Gitee/GitHub HTTPS 直链；只跟随 Gitee 内容 CDN 和 GitHub Release 资产 CDN 的 HTTPS 重定向，拒绝降级到 HTTP、带账号密码的地址及跨源跳转。
 - 普通 `auto` 同时解析两个远端的最新可校验发布：只有两源的最新发布都携带受信任来源、大小和 SHA-256（或符合已发布版本的旧清单校验规则）才参与比较；数值版本更高者胜出，完全相同的数值版本固定选择 Gitee。单源损坏或不可达时使用另一源；两源都失败即报错，绝不静默采用本地旧包。
-- 发布清单 `update.json` 从下一次发布起包含 `server_package.url`、`sha256` 和 `size`。对于已经发布的 v1.1.35，Gitee 用公开 Contents API 的内容计算摘要并与 raw 下载交叉校验；GitHub 使用 API 的 `digest`，API 匿名额度耗尽时使用已核实的 v1.1.35 固定摘要。没有可信摘要的旧版本或未知响应不会更新。
+- 发布清单 `update.json` 从 v1.1.36 起包含 `server_package.url`、`sha256` 和 `size`。对于已经发布的 v1.1.35，Gitee 用公开 Contents API 的内容计算摘要并与 raw 下载交叉校验；GitHub 使用 API 的 `digest`，API 匿名额度耗尽时使用已核实的 v1.1.35 固定摘要。没有可信摘要的旧版本或未知响应不会更新。
 - 下载后的包必须通过 ZIP CRC、路径/重复条目/文件集合检查；包内 `RELEASE` 必须有效且与更新源版本一致；用户指定的期望版本还会在解析和落盘前核对。任何下载、摘要、版本或 SSH 更新失败都会保留旧服务文件。
 - 元数据默认 20 秒超时，压缩包默认 60 秒；可用 `--metadata-timeout`、`--download-timeout` 调整。压缩包下载上限 20 MiB，清单/API 响应也有独立上限，并核对 `Content-Length`、实际大小、SHA-256、ZIP CRC、四个固定文件名和解压后 100 MiB 上限。拒绝重复条目、绝对路径、`..`、NUL 和加密条目。
 - 下载先写入临时 `.part`，完成上述校验并从 `team_service.py` 提取 `RELEASE` 后才替换临时目标；来源版本、GitHub 标签或用户期望版本不一致即失败。临时文件在完成后清理。
 - 远端替换前使用服务目录中的 `.adb-team-update.lock` 独占锁，另一个更新进程会直接失败。旧文件先复制到唯一备份目录，再逐文件 `os.replace`；停止、替换或新服务启动/健康检查失败时恢复旧文件并重新启动旧服务。更新期间正在运行的转发会短暂中断。
 
-排障时先看确认框显示的来源和版本：`无法连接 Gitee/GitHub` 通常是管理端机器的 DNS、代理或 TLS 证书问题；`HTTP 403` 通常是 GitHub 匿名 API 限额，设置 `GITHUB_TOKEN` 后重试；`SHA-256/大小校验失败` 表示响应不完整或发布文件发生变化，旧服务不会被覆盖；`已有另一个服务端更新正在进行` 表示同一服务目录已有更新进程。应用清单缺失 `server_package` 时，需要先运行新版发布脚本，或改用当前已发布的 v1.1.35。失败后用 `python3 team_service.py status` 检查服务；保留的 `.adb-team-backup-*` 目录就是更新前文件。
+排障时先看确认框显示的来源和版本：`无法连接 Gitee/GitHub` 通常是管理端机器的 DNS、代理或 TLS 证书问题；`HTTP 403` 通常是 GitHub 匿名 API 限额，设置 `GITHUB_TOKEN` 后重试；`SHA-256/大小校验失败` 表示响应不完整或发布文件发生变化，旧服务不会被覆盖；`已有另一个服务端更新正在进行` 表示同一服务目录已有更新进程。应用清单缺失 `server_package` 时，需要先运行新版发布脚本，或改用当前已发布的 v1.1.36。失败后用 `python3 team_service.py status` 检查服务；保留的 `.adb-team-backup-*` 目录就是更新前文件。
 
 基线代码行号、修复设计及本机验证记录见 `REMOTE_SERVER_UPDATE.md`。
 
@@ -228,8 +228,8 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.35
-git push origin v1.1.35
+git tag v1.1.36
+git push origin v1.1.36
 ```
 
 GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。`release_manifest.py` 会把 `adb-team-server.zip` 的地址、大小和 SHA-256 写入 `server_package`，供管理端直接校验下载。
@@ -237,7 +237,7 @@ GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、
 构建完成后，把同一版本同步到 Gitee 更新分支；`publish_gitee_assets.py` 同样会写入服务端包校验信息：
 
 ```powershell
-python publish_gitee_assets.py --version 1.1.35 --dist dist
+python publish_gitee_assets.py --version 1.1.36 --dist dist
 ```
 
 ## 开发与构建
