@@ -1822,13 +1822,15 @@ class Validation(unittest.TestCase):
                                           "server_update_source": "auto",
                                           "server_update_url": "",
                                           "server_update_sha256": "",
-                                          "server_update_version": ""}})
+                                          "server_update_version": "",
+                                          "update_countdown_seconds": 60}})
         self.assertEqual(admin_settings({"options": {"close_action": "unsafe"}}),
                          {"options": {"close_action": "ask",
                                           "server_update_source": "auto",
                                           "server_update_url": "",
                                           "server_update_sha256": "",
-                                          "server_update_version": ""}})
+                                          "server_update_version": "",
+                                          "update_countdown_seconds": 60}})
         normalized = admin_settings({"options": {
             "server_update_source": "github",
             "server_update_url": "https://github.com/x/adb-team-server.zip",
@@ -3581,6 +3583,36 @@ class Integration(unittest.TestCase):
         with self.assertRaises(RequestError):
             link.attach("dev", port, resume=grant["resume"])
 
+    def test_worker_restore_survives_local_service_restart(self):
+        """A real service restart loses the in-memory token but the original port is reusable."""
+        import team_client
+
+        cfg = self.fixture.config("恢复测试")
+        link = self.link("恢复测试")
+        port = self.ports[0]
+        grant = link.attach("device-serial", port)
+        link.clear()
+        old_address = self.server.server_address
+        self.server.shutdown()
+        self.server.server_close()
+        replacement = TeamServer(old_address[1], self.ports)
+        self.addCleanup(replacement.server_close)
+        background(replacement.serve_forever, .05)
+        self.addCleanup(replacement.shutdown)
+        self.server = replacement
+        new_link = self.link("恢复测试")
+        worker = team_client.Worker(
+            dict(cfg, session_endpoint="restart:22"), None,
+            resume={"port": grant["port"], "resume": grant["resume"],
+                    "serial": "device-serial"})
+        restored, previous_port = worker._restore(new_link)
+        self.assertEqual(previous_port, port)
+        self.assertEqual(restored["port"], port)
+        self.assertNotEqual(restored["resume"], grant["resume"])
+        self.assertEqual(set(replacement.pool.owners), {port})
+        self.assertEqual(len(replacement.pool.owners), 1)
+        new_link.release()
+
     def test_external_and_timeout(self):
         external = bind_port(0)
         self.addCleanup(external.close)
@@ -3646,6 +3678,9 @@ class Integration(unittest.TestCase):
         self.assertIn("List of devices attached", out)
         for serial in filter(None, serials.split(", ")):
             self.assertIn(serial, out)
+
+
+from test_features import AutoUpdateTests, ReconnectTests
 
 
 if __name__ == "__main__":

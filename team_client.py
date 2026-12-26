@@ -21,11 +21,12 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from team_link import HostKeyChanged, Link, NewHost, RequestError, TaskError, devices, login
-from team_update import UpdateChecker, UpdateDialog, launch_installer
+from team_reconnect import ReconnectScheduler
+from team_update import UpdateCoordinator, UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_INTERVAL, DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
     normalize_config, protect_secret, save_config, set_startup, unprotect_secret,
-    validate_interval, validate_profile,
+    validate_interval, validate_profile, validate_update_countdown,
 )
 from version import APP_VERSION
 
@@ -35,6 +36,7 @@ CONFIG = ROOT / "client.json"
 LOG_DIR = ROOT / "logs"
 LOG_FILE = LOG_DIR / "client.log"
 CRASH_FILE = LOG_DIR / "client-crash.log"
+AUTO_UPDATE_STATE = ROOT / "auto-update-team.json"
 LOG = logging.getLogger("adb-team.client")
 CRASH_STREAM = None
 
@@ -83,8 +85,12 @@ class Signals(QObject):
     lease = pyqtSignal(str, int)
     host = pyqtSignal(str, str)
     host_changed = pyqtSignal(str, str, str)
-    done = pyqtSignal(str)
+    done = pyqtSignal(str, int)
     devices = pyqtSignal(str, str, str)
+    interrupted = pyqtSignal(str, int, object)
+    reconnect_failed = pyqtSignal(str, int, object)
+    restored = pyqtSignal(str, int, int)
+    terminal = pyqtSignal(str, int, str)
 
 
 class LoginRequest:
@@ -118,121 +124,197 @@ class SessionState:
         self.login_request = LoginRequest()
         self.note_text = ""
         self.note_error = False
+        self.worker_generation = 0
+        self.reconnect_active = False
+        self.reconnect_exhausted = False
+        self.reconnect_attempt = 0
+        self.reconnect_max = 0
+        self.reconnect_cancelled = False
+        self.reconnect_in_flight = False
 
 
 class Worker(threading.Thread):
-    def __init__(self, cfg, signals):
+    """Perform one login/forward attempt, then exit or stay as the active session."""
+
+    def __init__(self, cfg, signals, generation=0, resume=None):
         super().__init__(daemon=True)
         self.cfg = cfg
         self.signals = signals
+        self.generation = int(generation)
         self.endpoint = str(cfg.get("session_endpoint") or
                             "%s:%s" % (cfg.get("host", ""), cfg.get("ssh_port", 22)))
         self.commands = queue.Queue()
         self.stop = threading.Event()
-        self.serial = ""
-        self.previous = None
+        self.resume = dict(resume) if isinstance(resume, dict) else None
+        self.serial = str(self.resume.get("serial") or "") if self.resume else ""
+        self.restored = False
 
     def error(self, text):
         LOG.warning("后台提示：%s", text)
         self.signals.note.emit(self.endpoint, text, True)
 
+    def _recovery_failed(self, reason, retryable=True):
+        self.signals.reconnect_failed.emit(
+            self.endpoint, self.generation,
+            {"reason": str(reason or "自动重连失败"), "retryable": bool(retryable)})
+
+    def _restore(self, link):
+        old = self.resume or {}
+        port = int(old.get("port") or 0)
+        token = str(old.get("resume") or "")
+        try:
+            return link.attach(self.serial, port=port, resume=token), port
+        except RequestError as exc:
+            # The server keeps resumable tokens only in memory. After a service
+            # restart the token is gone, but the original port may be free again.
+            if "原转发已结束或已被接管" not in str(exc):
+                raise
+            LOG.info("原恢复凭据已失效，尝试保留端口 endpoint=%s port=%s", self.endpoint, port)
+        try:
+            # Normal (non-forced) attachment is safe: an occupied port is rejected.
+            return link.attach(self.serial, port=port), port
+        except RequestError as exc:
+            message = str(exc)
+            if not any(part in message for part in ("已由", "被其他程序占用")):
+                raise
+            LOG.info("原端口已被占用，改由原协议自动分配 endpoint=%s", self.endpoint)
+            return link.attach(self.serial, port=None), port
+
     def cycle(self, link):
         next_status = time.monotonic() + 3
         while not self.stop.is_set():
             if time.monotonic() >= next_status:
+                # A status request is also the service-liveness check. Its error
+                # escapes cycle so an originally leased session enters recovery.
                 self.signals.status.emit(self.endpoint, link.status())
                 next_status = time.monotonic() + 3
+            link.tick(self.serial, self.error)
             try:
-                link.tick(self.serial, self.error)
-                if self.previous:
-                    old, self.previous = self.previous, None
-                    grant = link.attach(self.serial, port=old["port"], resume=old["resume"])
-                    self.signals.lease.emit(self.endpoint, grant["port"])
-                    self.signals.note.emit(self.endpoint, "已恢复原端口的转发", False)
-                    next_status = 0
+                command, port, expected = self.commands.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            next_status = 0
+            if command == "release":
+                link.release()
+                self.signals.lease.emit(self.endpoint, 0)
+                self.signals.note.emit(self.endpoint, "已断开转发，端口已释放", False)
+            elif command == "connect":
+                # 建立转发前检查本机 ADB，尤其不能因本机配置错误中断同事的工作。
                 try:
-                    command, port, expected = self.commands.get(timeout=0.03)
-                except queue.Empty:
-                    continue
-                next_status = 0
-                if command == "release":
-                    link.release()
-                    self.signals.lease.emit(self.endpoint, 0)
-                    self.signals.note.emit(self.endpoint, "已断开转发，端口已释放", False)
-                elif command == "connect":
-                    # 建立转发前检查本机 ADB，尤其不能因本机配置错误中断同事的工作。
-                    try:
-                        self.serial, warning = devices(self.cfg["adb"])
-                    except Exception as exc:
-                        raise RequestError("本机 ADB 不可用：%s" % exc)
+                    self.serial, warning = devices(self.cfg["adb"])
                     self.signals.devices.emit(self.endpoint, self.serial, warning)
                     if self.stop.is_set():
                         return
                     grant = link.attach(self.serial, port, expected)
                     self.signals.lease.emit(self.endpoint, grant["port"])
-                    self.signals.note.emit(self.endpoint, "转发已建立。请在服务器上执行下方命令", False)
-            except RequestError as exc:
-                self.error(str(exc))
-                self.signals.lease.emit(self.endpoint, link.lease["port"] if link.lease else 0)
-                next_status = 0
+                    self.signals.note.emit(
+                        self.endpoint, "转发已建立。请在服务器上执行下方命令", False)
+                except Exception as exc:
+                    self.error(str(exc) if isinstance(exc, RequestError) else
+                               "建立转发失败：%s" % exc)
+                    self.signals.lease.emit(self.endpoint,
+                                            link.lease["port"] if link.lease else 0)
 
     def run(self):
-        failures = 0
-        LOG.info("SSH 工作线程启动 host=%s user=%s", self.cfg.get("host"),
-                 self.cfg.get("ssh_user"))
+        LOG.info("SSH 工作线程启动 host=%s user=%s generation=%s recovery=%s",
+                 self.cfg.get("host"), self.cfg.get("ssh_user"), self.generation,
+                 bool(self.resume))
+        ssh = link = None
         try:
-            while not self.stop.is_set():
-                ssh = link = None
-                try:
-                    ssh = login(self.cfg)
-                    link = Link(ssh, self.cfg)
-                    self.signals.status.emit(self.endpoint, link.status())
-                    if not self.previous:
-                        self.signals.note.emit(self.endpoint, "服务器已连接，请选择一个端口", False)
-                    self.cycle(link)
-                    break
-                except NewHost as exc:
-                    self.signals.host.emit(self.endpoint, str(exc))
-                    break
-                except HostKeyChanged as exc:
-                    LOG.warning("SSH 主机指纹变化 host=%s expected=%s actual=%s",
-                                self.cfg.get("host"), exc.expected, exc.actual)
-                    self.signals.host_changed.emit(
-                        self.endpoint, exc.expected, exc.actual)
-                    break
-                except paramiko.AuthenticationException:
-                    LOG.warning("SSH 认证失败 host=%s user=%s",
-                                self.cfg.get("host"), self.cfg.get("ssh_user"))
-                    self.error("SSH 登录失败，请检查账号、密码或私钥")
-                    break
-                except RequestError as exc:
-                    LOG.warning("SSH 连接请求失败：%s", exc)
-                    self.error(str(exc))
-                    break
-                except Exception as exc:
-                    LOG.exception("SSH 工作线程异常")
-                    if link and link.lease:
-                        self.previous = link.lease
-                        failures = 0
-                    if not self.previous or failures >= 4:
-                        self.error("连接失败：%s" % exc)
-                        break
-                    failures += 1
-                    self.signals.lease.emit(self.endpoint, -1)
-                    self.error("网络中断，正在尝试恢复原端口（%s/4）" % failures)
-                    if ssh:
-                        ssh.close()
-                        ssh = link = None
-                    if self.stop.wait(2 ** failures):
-                        break
-                finally:
-                    if link and self.stop.is_set():
-                        link.release()
-                    if ssh:
-                        ssh.close()
+            ssh = login(self.cfg)
+            if self.stop.is_set():
+                return
+            link = Link(ssh, self.cfg)
+            status = link.status()
+            if self.stop.is_set():
+                return
+            self.signals.status.emit(self.endpoint, status)
+            if self.resume:
+                grant, previous_port = self._restore(link)
+                if self.stop.is_set():
+                    return
+                self.restored = True
+                self.signals.lease.emit(self.endpoint, grant["port"])
+                if grant["port"] == previous_port:
+                    message = "已自动重连，继续使用端口 %s" % grant["port"]
+                else:
+                    message = "已自动重连，原端口不可用，现使用端口 %s" % grant["port"]
+                self.signals.note.emit(self.endpoint, message, False)
+                self.signals.restored.emit(
+                    self.endpoint, self.generation, grant["port"])
+            else:
+                self.signals.note.emit(
+                    self.endpoint, "服务器已连接，请选择一个端口", False)
+            self.cycle(link)
+        except NewHost as exc:
+            if self.resume:
+                self._recovery_failed("服务器 SSH 主机指纹需要人工确认", retryable=False)
+            else:
+                self.signals.host.emit(self.endpoint, str(exc))
+                # The host-key confirmation prompt is driven by done.
+        except HostKeyChanged as exc:
+            if self.resume:
+                self._recovery_failed("服务器 SSH 主机指纹发生变化，需要人工确认", retryable=False)
+            else:
+                LOG.warning("SSH 主机指纹变化 host=%s expected=%s actual=%s",
+                            self.cfg.get("host"), exc.expected, exc.actual)
+                self.signals.host_changed.emit(self.endpoint, exc.expected, exc.actual)
+        except paramiko.AuthenticationException:
+            if self.resume:
+                self._recovery_failed("自动重连时 SSH 认证失败", retryable=False)
+            else:
+                LOG.warning("SSH 认证失败 host=%s user=%s",
+                            self.cfg.get("host"), self.cfg.get("ssh_user"))
+                self.error("SSH 登录失败，请检查账号、密码或私钥")
+        except RequestError as exc:
+            if "已由" in str(exc) and ("接管" in str(exc) or "停止转发" in str(exc)):
+                LOG.info("转发被接管，停止自动重连 endpoint=%s reason=%s",
+                         self.endpoint, exc)
+                self.signals.terminal.emit(self.endpoint, self.generation, str(exc))
+                return
+            if link and link.lease and not self.stop.is_set():
+                self.signals.interrupted.emit(
+                    self.endpoint, self.generation,
+                    dict(link.lease, serial=self.serial, reason=str(exc)))
+            elif self.resume:
+                LOG.info("自动重连尝试未恢复 endpoint=%s reason=%s", self.endpoint, exc)
+                self._recovery_failed(str(exc))
+            else:
+                LOG.warning("SSH 连接请求失败：%s", exc)
+                self.error(str(exc))
+        except TaskError as exc:
+            # TaskError derives from RequestError but is normally handled by the
+            # server-management paths; keep the recovery distinction explicit.
+            if self.resume:
+                self._recovery_failed(str(exc))
+            else:
+                self.error(str(exc))
+        except Exception as exc:
+            terminal_takeover = (type(exc).__name__ == "LeaseTaken" or
+                                 "已由" in str(exc) and "接管" in str(exc))
+            if terminal_takeover:
+                LOG.info("转发被接管，停止自动重连 endpoint=%s reason=%s", self.endpoint, exc)
+                self.signals.terminal.emit(self.endpoint, self.generation, str(exc))
+            elif link and link.lease and not self.stop.is_set():
+                LOG.info("连接意外中断，交由事件循环恢复 endpoint=%s reason=%s",
+                         self.endpoint, exc)
+                self.signals.interrupted.emit(
+                    self.endpoint, self.generation,
+                    dict(link.lease, serial=self.serial, reason=str(exc)))
+            elif self.resume:
+                LOG.info("自动重连尝试异常 endpoint=%s reason=%s", self.endpoint, exc)
+                self._recovery_failed("自动重连失败：%s" % exc)
+            elif not self.stop.is_set():
+                LOG.exception("SSH 工作线程异常")
+                self.error("连接失败：%s" % exc)
         finally:
-            LOG.info("SSH 工作线程结束 host=%s", self.cfg.get("host"))
-            self.signals.done.emit(self.endpoint)
+            if link and self.stop.is_set():
+                link.release()
+            if ssh:
+                ssh.close()
+            LOG.info("SSH 工作线程结束 host=%s generation=%s",
+                     self.cfg.get("host"), self.generation)
+            self.signals.done.emit(self.endpoint, self.generation)
 
 
 
@@ -583,15 +665,28 @@ class MainWindow(QMainWindow):
         self.bridge.host.connect(self.on_session_host)
         self.bridge.host_changed.connect(self.on_session_host_changed)
         self.bridge.done.connect(self.on_session_done)
+        self.bridge.interrupted.connect(self.on_session_interrupted)
+        self.bridge.reconnect_failed.connect(self.on_reconnect_failed)
+        self.bridge.restored.connect(self.on_reconnect_restored)
+        self.bridge.terminal.connect(self.on_session_terminal)
         self.pending_login = False
         self.pending_connect_endpoint = ""
         self.pending_update = None
-        self.update_prompt_open = False
-        self.update_check_manual = False
-        self.updater = UpdateChecker("team", APP_VERSION, self)
-        self.updater.signals.available.connect(self.update_available)
-        self.updater.signals.up_to_date.connect(self.update_up_to_date)
-        self.updater.signals.failed.connect(self.update_failed)
+        self.reconnect = ReconnectScheduler(self)
+        self.reconnect.retry_due.connect(self.on_reconnect_due)
+        self.reconnect.waiting.connect(self.on_reconnect_waiting)
+        self.reconnect.exhausted.connect(self.on_reconnect_exhausted)
+        self.update_coordinator = UpdateCoordinator(
+            "team", APP_VERSION, AUTO_UPDATE_STATE, parent=self,
+            countdown=self.options["update_countdown_seconds"], offline=offline,
+            background_provider=self.update_background_allowed)
+        self.updater = self.update_coordinator.checker
+        self.update_coordinator.checkingChanged.connect(self.on_update_checking)
+        self.update_coordinator.stateChanged.connect(self.on_update_state)
+        self.update_coordinator.updateAvailable.connect(self.on_update_available)
+        self.update_coordinator.manualMessage.connect(self.on_update_message)
+        self.update_coordinator.promptOpened.connect(self.on_update_prompt)
+        self.update_coordinator.installerStarted.connect(self.on_update_installing)
         self.server_checks = []
         self.server_row_widgets = []
         self.profile_edits = {}
@@ -610,7 +705,7 @@ class MainWindow(QMainWindow):
             self.health_timer.start(60 * 1000)
             self.setup_tray()
             self.check_devices()
-            QTimer.singleShot(1800, lambda: self.check_updates(auto=True))
+            self.update_coordinator.start()
 
     # ------------------------------------------------------- 多服务器会话状态
 
@@ -641,7 +736,8 @@ class MainWindow(QMainWindow):
 
     def session_in_use(self, state):
         return bool(state and (state.worker is not None or state.auth or
-                               state.port or state.pending))
+                               state.port or state.pending or
+                               state.reconnect_active or state.reconnect_exhausted))
 
     @property
     def worker(self):
@@ -804,6 +900,8 @@ class MainWindow(QMainWindow):
         for endpoint, state in list(self.sessions.items()):
             if endpoint == active:
                 continue
+            if state.reconnect_active or state.reconnect_exhausted:
+                self.cancel_reconnect(endpoint, "切换服务器，已取消原会话自动重连")
             if state.worker is not None:
                 state.worker.stop.set()
                 state.pending = True
@@ -1044,6 +1142,8 @@ class MainWindow(QMainWindow):
     def style_server_rows(self):
         active = int(self.cfg.get("active", 0))
         for index, row in enumerate(self.server_row_widgets):
+            if index >= len(self.cfg["servers"]):
+                continue
             selected = index == active
             profile = self.cfg["servers"][index]
             endpoint = self.profile_endpoint(profile)
@@ -1092,6 +1192,14 @@ class MainWindow(QMainWindow):
         state = self.sessions.get(endpoint)
         if state is None:
             return ""
+        if state.reconnect_active:
+            if state.reconnect_in_flight:
+                return "正在自动重连 · 第 %s/%s 次" % (
+                    state.reconnect_attempt, state.reconnect_max)
+            return "正在等待重连 · 第 %s/%s 次" % (
+                max(1, state.reconnect_attempt), max(1, state.reconnect_max))
+        if state.reconnect_exhausted:
+            return "自动重连已停止，可手动重连"
         if state.port > 0:
             return "端口 %s" % state.port
         if state.port < 0:
@@ -1111,6 +1219,11 @@ class MainWindow(QMainWindow):
 
     def profile_in_use(self, profile):
         return self.session_in_use(self.sessions.get(self.profile_endpoint(profile)))
+
+    def profile_recovering_only(self, profile):
+        state = self.sessions.get(self.profile_endpoint(profile))
+        return bool(state and (state.reconnect_active or state.reconnect_exhausted) and
+                    not (state.worker is not None and not state.reconnect_active))
 
     def row_clicked(self, event, index):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -1320,7 +1433,7 @@ class MainWindow(QMainWindow):
         endpoint = self.profile_endpoint(profile)
         state = self.get_session(endpoint)
         if index == previous:
-            if auto_connect and (state is None or state.worker is None):
+            if auto_connect and (state is None or not self.session_in_use(state)):
                 state = self.get_session(endpoint, create=True)
                 state.auto_connect_after_switch = True
                 if self.multi_server_enabled():
@@ -1328,6 +1441,14 @@ class MainWindow(QMainWindow):
                 else:
                     self.schedule_single_connect(endpoint)
             return
+        previous_profile = self.current_profile()
+        previous_endpoint = (self.profile_endpoint(previous_profile)
+                             if previous_profile else "")
+        if previous_endpoint and previous_endpoint != endpoint:
+            previous_state = self.sessions.get(previous_endpoint)
+            if previous_state is not None and previous_state.reconnect_active:
+                self.cancel_reconnect(previous_endpoint,
+                                      "切换服务器，已取消原会话自动重连")
         self.cfg["active"] = index
         self.load_profile(profile)
         save_config(self.cfg, CONFIG)
@@ -1335,7 +1456,7 @@ class MainWindow(QMainWindow):
         self.apply_active_session()
         if not self.multi_server_enabled():
             self.enforce_single_server_mode()
-        if auto_connect and (state is None or state.worker is None):
+        if auto_connect and (state is None or not self.session_in_use(state)):
             state = self.get_session(endpoint, create=True)
             state.auto_connect_after_switch = True
             if self.multi_server_enabled():
@@ -1369,16 +1490,27 @@ class MainWindow(QMainWindow):
         if data is None:
             return
         original_endpoint = self.profile_endpoint(original)
-        if self.profile_in_use(original) and any(
-                str(data.get(key)) != str(original.get(key)) for key in endpoint_keys):
+        endpoint_changed = any(
+            str(data.get(key)) != str(original.get(key)) for key in endpoint_keys)
+        old_state = self.sessions.get(original_endpoint)
+        recovering = bool(old_state and old_state.reconnect_active)
+        credentials_changed = (
+            str(data.get("password") or "") != unprotect_secret(original.get("password")) or
+            str(data.get("key") or "") != str(original.get("key") or "") or
+            bool(data.get("save_credentials")) != bool(original.get("save_credentials"))
+        )
+        if self.profile_in_use(original) and not recovering:
             QMessageBox.information(
                 self, "正在连接服务器",
                 "当前服务器正在使用中。可以修改名称和记住的凭据；"
                 "IP、用户名、SSH 端口或 API 端口请在切换或退出登录后修改。")
             return
-        if original_endpoint != self.profile_endpoint(data):
-            old_state = self.sessions.get(original_endpoint)
-            if old_state is not None and not self.session_in_use(old_state):
+        if recovering and (endpoint_changed or credentials_changed):
+            self.cancel_reconnect(original_endpoint,
+                                  "服务器连接信息已修改，已取消自动重连")
+        new_endpoint = self.profile_endpoint(data)
+        if original_endpoint != new_endpoint:
+            if old_state is not None and (not self.session_in_use(old_state) or recovering):
                 self.sessions.pop(original_endpoint, None)
         self.cfg["servers"][index] = data
         if was_active:
@@ -1394,7 +1526,8 @@ class MainWindow(QMainWindow):
         if not 0 <= index < len(self.cfg["servers"]):
             return
         profile = self.cfg["servers"][index]
-        if self.profile_in_use(profile):
+        recovering = self.profile_recovering_only(profile)
+        if self.profile_in_use(profile) and not recovering:
             QMessageBox.information(
                 self, "正在连接服务器",
                 "请先切换到其他服务器或退出登录，再删除当前正在使用的服务器。")
@@ -1402,6 +1535,8 @@ class MainWindow(QMainWindow):
         if not self.confirm("删除服务器", "确定删除“%s”吗？" % self.profile_text(profile)):
             return
         endpoint = self.profile_endpoint(profile)
+        if recovering:
+            self.cancel_reconnect(endpoint, "已删除服务器配置，自动重连已取消")
         self.sessions.pop(endpoint, None)
         del self.cfg["servers"][index]
         active = int(self.cfg.get("active", 0))
@@ -1418,7 +1553,9 @@ class MainWindow(QMainWindow):
         if not indexes:
             QMessageBox.information(self, "删除服务器", "请先勾选要删除的服务器。")
             return
-        if any(self.profile_in_use(self.cfg["servers"][index]) for index in indexes):
+        if any(self.profile_in_use(self.cfg["servers"][index]) and
+               not self.profile_recovering_only(self.cfg["servers"][index])
+               for index in indexes):
             QMessageBox.information(
                 self, "正在连接服务器",
                 "当前正在使用的服务器不能批量删除。请取消勾选它，或先切换、退出登录。")
@@ -1426,7 +1563,10 @@ class MainWindow(QMainWindow):
         if not self.confirm("批量删除服务器", "确定删除勾选的 %s 个服务器吗？" % len(indexes)):
             return
         for index in reversed(indexes):
-            endpoint = self.profile_endpoint(self.cfg["servers"][index])
+            profile = self.cfg["servers"][index]
+            endpoint = self.profile_endpoint(profile)
+            if self.profile_recovering_only(profile):
+                self.cancel_reconnect(endpoint, "已删除服务器配置，自动重连已取消")
             self.sessions.pop(endpoint, None)
             del self.cfg["servers"][index]
         removed_before_active = sum(index < int(self.cfg.get("active", 0))
@@ -1473,6 +1613,13 @@ class MainWindow(QMainWindow):
                 display = display[:43] + "..."
             if state.port > 0:
                 lines.append("%s · 端口 %s" % (display, state.port))
+            elif state.reconnect_active:
+                phase = "正在自动重连" if state.reconnect_in_flight else "正在等待重连"
+                lines.append("%s · %s · 第 %s/%s 次" % (
+                    display, phase, max(1, state.reconnect_attempt),
+                    max(1, state.reconnect_max)))
+            elif state.reconnect_exhausted:
+                lines.append("%s · 自动重连已停止，可手动重连" % display)
             elif state.port < 0:
                 lines.append("%s · 正在恢复端口…" % display)
             elif state.auth:
@@ -1537,6 +1684,12 @@ class MainWindow(QMainWindow):
             if state is not None and self.session_in_use(state):
                 if state.port > 0:
                     label += "（端口 %s）" % state.port
+                elif state.reconnect_active:
+                    phase = "自动重连中" if state.reconnect_in_flight else "等待重连"
+                    label += "（%s，第 %s/%s 次）" % (
+                        phase, max(1, state.reconnect_attempt), max(1, state.reconnect_max))
+                elif state.reconnect_exhausted:
+                    label += "（自动重连已停止）"
                 elif state.port < 0:
                     label += "（恢复端口…）"
                 elif state.auth:
@@ -1557,6 +1710,12 @@ class MainWindow(QMainWindow):
         active = int(self.cfg.get("active", -1))
         endpoint = self.profile_endpoint(self.cfg["servers"][index])
         state = self.sessions.get(endpoint)
+        if index == active and state is not None and state.reconnect_active:
+            self.toggle()
+            return
+        if index == active and state is not None and state.reconnect_exhausted:
+            self.toggle()
+            return
         if index == active and state is not None and state.worker is not None:
             if state.auth and state.port > 0:
                 self.notify("ADB Team", "该服务器已经连接并占用端口 %s。" % state.port)
@@ -1623,6 +1782,8 @@ class MainWindow(QMainWindow):
     def quit_app(self):
         LOG.info("用户退出客户端")
         self.closing = True
+        self.reconnect.cancel_all()
+        self.update_coordinator.close()
         for state in self.sessions.values():
             if state.worker is not None:
                 state.worker.stop.set()
@@ -1697,6 +1858,14 @@ class MainWindow(QMainWindow):
         interval_row.addWidget(label("秒", "dialogText"))
         interval_row.addStretch()
         card_layout.addLayout(interval_row)
+        countdown_row = QHBoxLayout()
+        countdown_row.addWidget(label("自动更新倒计时", "stripTitle"))
+        countdown = QLineEdit(str(self.options["update_countdown_seconds"]))
+        countdown.setFixedWidth(100)
+        countdown_row.addWidget(countdown)
+        countdown_row.addWidget(label("秒（15–300）", "dialogText"))
+        countdown_row.addStretch()
+        card_layout.addLayout(countdown_row)
         checks = {}
         for key, text in (("start_with_windows", "开机自动启动"),
                           ("auto_connect", "启动时自动连接"),
@@ -1728,13 +1897,17 @@ class MainWindow(QMainWindow):
             return
         try:
             new_interval = validate_interval(interval.text())
+            new_countdown = validate_update_countdown(countdown.text())
         except ValueError:
-            self.confirm("设置格式错误", "检查间隔必须是至少 5 秒的整数。")
+            self.confirm("设置格式错误",
+                         "检查间隔必须至少为 5 秒；自动更新倒计时必须在 15 到 300 秒之间。")
             return
         was_multi = self.multi_server_enabled()
         for key, box in checks.items():
             self.options[key] = box.isChecked()
         self.options["device_interval"] = new_interval
+        self.options["update_countdown_seconds"] = new_countdown
+        self.update_coordinator.countdown = new_countdown
         if reset_close.isChecked():
             self.options["close_action"] = "ask"
         if not set_startup(bool(self.options["start_with_windows"])):
@@ -1747,59 +1920,66 @@ class MainWindow(QMainWindow):
             self.note("已关闭多服务器同时连接，其他服务器正在断开")
 
     def check_updates(self, auto=False):
-        self.update_check_manual = not auto
-        if self.pending_update:
-            self.prompt_update()
-            return
-        self.update_button.setEnabled(False)
-        self.update_button.setText("正在检查…")
-        self.updater.check()
+        if auto:
+            self.update_coordinator.automatic_check()
+        else:
+            self.update_coordinator.manual_check()
 
-    def update_available(self, release):
-        self.pending_update = release
-        self.update_button.setEnabled(True)
-        self.update_button.setText("安装更新 %s" % release["version"])
-        if self.isVisible() or self.update_check_manual:
+    def update_background_allowed(self):
+        # Only an explicit background launch stays out of the foreground. A user
+        # who manually opened the app gets the normal updated window back.
+        return "--background" in sys.argv
+
+    def refresh_update_button(self, checking=False):
+        phase = self.update_coordinator.phase
+        release = self.update_coordinator.pending_release
+        if checking:
+            self.update_button.setEnabled(False)
+            self.update_button.setText("正在检查…")
+        elif phase == "downloading" or phase == "installing":
+            self.update_button.setEnabled(False)
+            self.update_button.setText("正在更新…")
+        elif release is not None and phase == "prompt":
+            self.update_button.setEnabled(True)
+            self.update_button.setText("安装更新 %s" % release["version"])
+        else:
+            self.update_button.setEnabled(True)
+            self.update_button.setText("检查更新")
+
+    def on_update_checking(self, active, manual):
+        self.refresh_update_button(checking=active)
+
+    def on_update_state(self, phase):
+        if phase in ("idle", "installed", "closed"):
+            self.pending_update = None
+        self.refresh_update_button()
+
+    def on_update_available(self, release, manual):
+        self.pending_update = dict(release)
+        if manual or release.get("version"):
+            LOG.info("发现客户端新版本 version=%s manual=%s", release.get("version"), manual)
+        self.refresh_update_button()
+        self.note("发现客户端新版本 %s，请在提示中选择立即更新或明天再提醒。" %
+                  release["version"])
+
+    def on_update_message(self, title, message, error):
+        if error or title.startswith("自动"):
             self.show_window()
-            self.prompt_update()
-        elif self.tray:
-            self.tray.showMessage(
-                "ADB Team 有新版本", "点击安装 %s，转发会在替换期间短暂重连。" %
-                release["version"], QSystemTrayIcon.MessageIcon.Information, 12000)
+        if error:
+            QMessageBox.warning(self, title, message)
+        else:
+            QMessageBox.information(self, title, message)
 
-    def update_up_to_date(self, version):
-        self.update_button.setEnabled(True)
-        self.update_button.setText("检查更新")
-        if self.update_check_manual:
-            QMessageBox.information(self, "检查更新",
-                                    "当前已是最新版本（%s）。" % version)
+    def on_update_prompt(self, release):
+        self.pending_update = dict(release)
+        self.show_window()
+        self.refresh_update_button()
 
-    def update_failed(self, message):
-        self.update_button.setEnabled(True)
-        self.update_button.setText("检查更新")
-        if self.update_check_manual:
-            QMessageBox.warning(self, "检查更新", message)
-
-    def prompt_update(self):
-        if not self.pending_update or self.update_prompt_open:
-            return
-        self.update_prompt_open = True
-        dialog = UpdateDialog(self.updater, self.pending_update, self)
-        try:
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
-            path = dialog.downloaded_path
-        finally:
-            self.update_prompt_open = False
-        if not accepted or not path:
-            return
-        background = ("--background" in sys.argv or
-                      self.options.get("start_with_windows", False))
-        try:
-            launch_installer(path, background=background)
-        except Exception as exc:
-            QMessageBox.warning(self, "更新失败", str(exc))
-            return
+    def on_update_installing(self, path):
+        LOG.info("更新文件校验完成，停止转发并重启应用 path=%s", path)
         self.closing = True
+        self.reconnect.cancel_all()
+        self.update_coordinator.close()
         for state in self.sessions.values():
             if state.worker is not None:
                 state.worker.stop.set()
@@ -1807,6 +1987,9 @@ class MainWindow(QMainWindow):
         if self.tray:
             self.tray.hide()
         QApplication.instance().quit()
+
+    def prompt_update(self):
+        self.update_coordinator.show_prompt(reset_countdown=False)
 
     def set_status_tone(self, tone):
         pill = getattr(self, "status_pill", None)
@@ -1836,6 +2019,26 @@ class MainWindow(QMainWindow):
             self.cmd.setText("连接后显示服务器 ADB 命令")
             self.render()
             self.show_notice_ui("关闭窗口后可选择在后台继续运行。")
+            self.update_tray_tooltip()
+            return
+        if state.reconnect_active or state.reconnect_exhausted:
+            if state.reconnect_active:
+                self.enter.setText("取消自动重连")
+                phase = "正在自动重连" if state.reconnect_in_flight else "正在等待重连"
+                self.state.setText("%s · 第 %s/%s 次" % (
+                    phase, max(1, state.reconnect_attempt), max(1, state.reconnect_max)))
+                self.set_status_tone("busy")
+                command_text = "自动重连尚未恢复，请稍候"
+            else:
+                self.enter.setText("手动重连")
+                self.state.setText("自动重连已停止")
+                self.set_status_tone("error")
+                command_text = "自动重连已停止，请点击“手动重连”"
+            self.enter.setEnabled(state.reconnect_active or state.worker is None)
+            self.summary.setText("正在恢复原有转发会话")
+            self.cmd.setText(command_text)
+            self.render()
+            self.show_notice_ui(state.note_text or command_text, state.note_error)
             self.update_tray_tooltip()
             return
         if state.worker is not None:
@@ -1927,12 +2130,265 @@ class MainWindow(QMainWindow):
         self.style_server_rows()
         self.update_tray_tooltip()
 
-    def on_session_done(self, endpoint):
+    def on_session_terminal(self, endpoint, generation, reason):
+        state = self.sessions.get(endpoint)
+        if (state is None or state.worker is None or state.worker.generation != generation or
+                state.worker.stop.is_set()):
+            return
+        self.reconnect.cancel(endpoint)
+        state.reconnect_active = False
+        state.reconnect_exhausted = True
+        state.reconnect_cancelled = False
+        state.note_text = "自动重连已停止（%s）。请点击“手动重连”。" % reason
+        state.note_error = True
+        state.last_error = True
+        LOG.warning("自动重连终止 endpoint=%s reason=%s", endpoint, reason)
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def on_session_interrupted(self, endpoint, generation, info):
+        state = self.sessions.get(endpoint)
+        if state is None or state.worker is None or state.worker.generation != generation:
+            return
+        state.reconnect_active = True
+        state.reconnect_exhausted = False
+        state.reconnect_cancelled = False
+        state.reconnect_attempt = 1
+        state.reconnect_max = self.reconnect.policy.max_attempts
+        state.reconnect_in_flight = False
+        LOG.info("转发意外中断 endpoint=%s reason=%s", endpoint, info.get("reason"))
+        if not self.reconnect.begin(endpoint, dict(info)):
+            if self.reconnect.status(endpoint) is None:
+                state.reconnect_active = False
+                state.note_text = "连接已中断，无法恢复原会话，请手动重连"
+                state.note_error = True
+                state.last_error = True
+                if endpoint == self.current_endpoint():
+                    self.apply_active_session()
+                return
+
+    def on_reconnect_waiting(self, endpoint, lease, attempt, delay, maximum):
+        state = self.sessions.get(endpoint)
+        if state is None or not state.reconnect_active:
+            return
+        state.reconnect_attempt = attempt
+        state.reconnect_max = maximum
+        state.reconnect_in_flight = False
+        state.note_text = "正在等待重连（第 %s/%s 次，约 %s 秒后）" % (
+            attempt, maximum, max(1, int(round(delay))))
+        state.note_error = False
+        state.last_error = False
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def on_reconnect_due(self, endpoint, lease, attempt):
+        state = self.sessions.get(endpoint)
+        if state is None or not state.reconnect_active:
+            return
+        if state.worker is not None and not getattr(state.worker.stop, "is_set", lambda: False)():
+            # A timer event firing early or twice must never overlap two attempts.
+            return
+        index = self.profile_index_by_endpoint(endpoint)
+        if index < 0:
+            self.cancel_reconnect(endpoint, "服务器配置已移除，自动重连已取消")
+            return
+        profile = dict(self.cfg["servers"][index])
+        if not profile.get("password") and not profile.get("key"):
+            self.reconnect.attempt_failed(endpoint, "没有可用于自动重连的凭据", retryable=False)
+            return
+        state.worker_generation += 1
+        generation = state.worker_generation
+        cfg = dict(profile)
+        cfg["username"] = current_username()
+        cfg["endpoint"] = endpoint
+        cfg["session_endpoint"] = endpoint
+        if str(cfg.get("password", "")).startswith("dpapi:"):
+            cfg["password"] = unprotect_secret(cfg["password"])
+        cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(endpoint, "")
+        state.worker = Worker(cfg, self.bridge, generation=generation, resume=lease)
+        state.reconnect_attempt = attempt
+        state.reconnect_max = self.reconnect.policy.max_attempts
+        state.reconnect_in_flight = True
+        state.note_text = "正在自动重连（第 %s/%s 次）…" % (
+            state.reconnect_attempt, state.reconnect_max)
+        state.note_error = False
+        LOG.info("启动自动重连尝试 endpoint=%s attempt=%s/%s",
+                 endpoint, attempt, state.reconnect_max)
+        state.worker.start()
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def on_reconnect_failed(self, endpoint, generation, info):
+        state = self.sessions.get(endpoint)
+        if state is None or state.worker is None or state.worker.generation != generation:
+            return
+        if not state.reconnect_active or self.reconnect.status(endpoint) is None:
+            return
+        reason = str((info or {}).get("reason") or "自动重连失败")
+        retryable = bool((info or {}).get("retryable", True))
+        self.reconnect.attempt_failed(endpoint, reason, retryable=retryable)
+
+    def on_reconnect_restored(self, endpoint, generation, port):
+        state = self.sessions.get(endpoint)
+        if (state is None or state.worker is None or state.worker.generation != generation or
+                state.worker.stop.is_set() or state.reconnect_cancelled):
+            return
+        self.reconnect.restored(endpoint)
+        state.reconnect_active = False
+        state.reconnect_exhausted = False
+        state.reconnect_cancelled = False
+        state.reconnect_attempt = 0
+        state.reconnect_max = 0
+        state.reconnect_in_flight = False
+        state.note_text = "已自动重连，当前端口 %s" % port
+        state.note_error = False
+        state.last_error = False
+        LOG.info("已自动重连 endpoint=%s port=%s", endpoint, port)
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def on_reconnect_exhausted(self, endpoint, reason, attempts):
+        state = self.sessions.get(endpoint)
+        if state is None:
+            return
+        state.reconnect_active = False
+        state.reconnect_exhausted = True
+        state.reconnect_cancelled = False
+        state.reconnect_attempt = int(attempts)
+        state.reconnect_max = self.reconnect.policy.max_attempts
+        state.reconnect_in_flight = False
+        state.note_text = ("自动重连连续失败 %s 次，已停止重试（%s）。请点击“手动重连”。" %
+                           (attempts, reason))
+        state.note_error = True
+        state.last_error = True
+        LOG.warning("自动重连达到上限 endpoint=%s attempts=%s reason=%s",
+                    endpoint, attempts, reason)
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+
+    def cancel_reconnect(self, endpoint, reason="已取消自动重连"):
+        state = self.sessions.get(endpoint)
+        if state is None or not (state.reconnect_active or state.reconnect_exhausted):
+            return False
+        self.reconnect.cancel(endpoint)
+        state.reconnect_active = False
+        state.reconnect_exhausted = False
+        state.note_text = str(reason or "已取消自动重连")
+        state.note_error = False
+        state.last_error = False
+        state.reconnect_attempt = 0
+        state.reconnect_max = 0
+        state.reconnect_in_flight = False
+        if state.worker is not None:
+            state.reconnect_cancelled = True
+            state.worker.stop.set()
+        else:
+            state.auth = False
+            state.port = 0
+            state.pending = False
+            state.snapshot = {}
+            state.login_succeeded = False
+            state.login_request = LoginRequest()
+            state.auto_connect_after_switch = False
+            index = self.profile_index_by_endpoint(endpoint)
+            if index >= 0:
+                self.clear_transient_credentials(index)
+                save_config(self.cfg, CONFIG)
+        if endpoint == self.current_endpoint():
+            self.apply_active_session()
+        else:
+            self.style_server_rows()
+            self.update_tray_tooltip()
+        return True
+
+    def manual_reconnect_for(self, endpoint):
+        self.reconnect.cancel(endpoint)
+        state = self.get_session(endpoint, create=True)
+        state.reconnect_active = False
+        state.reconnect_exhausted = False
+        state.reconnect_cancelled = False
+        state.reconnect_attempt = 0
+        state.reconnect_max = 0
+        state.reconnect_in_flight = False
+        state.last_error = False
+        state.auto_connect_after_switch = True
+        if state.worker is not None:
+            state.worker.stop.set()
+        else:
+            self.start_login_for(endpoint)
+
+    def on_session_done(self, endpoint, generation=0):
         LOG.info("客户端连接状态结束 host=%s", endpoint)
         state = self.sessions.get(endpoint)
         if state is None:
             return
+        if (generation and state.worker is not None and
+                getattr(state.worker, "generation", 0) != generation):
+            LOG.debug("忽略旧工作线程结束信号 endpoint=%s", endpoint)
+            return
+        if generation and state.worker is None and generation != state.worker_generation:
+            return
         state.worker = None
+        if state.reconnect_active:
+            state.auth = True
+            state.port = -1
+            state.pending = True
+            state.snapshot = {}
+            state.login_succeeded = False
+            if endpoint == self.current_endpoint():
+                self.apply_active_session()
+            else:
+                self.style_server_rows()
+                self.update_tray_tooltip()
+            return
+        if state.reconnect_exhausted:
+            state.auth = False
+            state.port = 0
+            state.pending = False
+            state.snapshot = {}
+            state.login_succeeded = False
+            state.login_request = LoginRequest()
+            state.auto_connect_after_switch = False
+            if endpoint == self.current_endpoint():
+                self.apply_active_session()
+            else:
+                self.style_server_rows()
+                self.update_tray_tooltip()
+            return
+        if state.reconnect_cancelled:
+            state.reconnect_cancelled = False
+            state.auth = False
+            state.port = 0
+            state.pending = False
+            state.snapshot = {}
+            state.login_succeeded = False
+            state.login_request = LoginRequest()
+            state.auto_connect_after_switch = False
+            state.last_error = False
+            index = self.profile_index_by_endpoint(endpoint)
+            if index >= 0:
+                self.clear_transient_credentials(index)
+            self.style_server_rows()
+            if endpoint == self.current_endpoint():
+                self.apply_active_session()
+            else:
+                self.update_tray_tooltip()
+            return
         state.auth = False
         state.snapshot = {}
         state.port = 0
@@ -2097,6 +2553,12 @@ class MainWindow(QMainWindow):
             return
         endpoint = self.current_endpoint()
         state = self.get_session(endpoint)
+        if state is not None and state.reconnect_active:
+            self.cancel_reconnect(endpoint, "用户已取消自动重连")
+            return
+        if state is not None and state.reconnect_exhausted:
+            self.manual_reconnect_for(endpoint)
+            return
         if state is not None and state.worker is not None:
             state.worker.stop.set()
             state.pending = True
@@ -2117,6 +2579,12 @@ class MainWindow(QMainWindow):
         state = self.get_session(endpoint, create=True)
         if state.worker is not None:
             return
+        self.reconnect.cancel(endpoint)
+        state.reconnect_active = False
+        state.reconnect_exhausted = False
+        state.reconnect_cancelled = False
+        state.reconnect_attempt = 0
+        state.reconnect_max = 0
         resuming = state.login_request.resume_after_host_confirmation
         state.login_request.resume_after_host_confirmation = False
         if not resuming and not state.new_key and not self.pending_login:
@@ -2173,7 +2641,11 @@ class MainWindow(QMainWindow):
         state.note_text = "正在通过 SSH 连接服务器…"
         state.note_error = False
         cfg["fingerprint"] = profile.get("fingerprint") or self.cfg["keys"].get(endpoint, "")
-        state.worker = Worker(cfg, self.bridge)
+        state.worker_generation += 1
+        # Keep the two-argument construction patchable by existing integrations.
+        worker = Worker(cfg, self.bridge)
+        worker.generation = state.worker_generation
+        state.worker = worker
         state.worker.start()
         if endpoint == self.current_endpoint():
             self.apply_active_session()
@@ -2362,6 +2834,9 @@ class MainWindow(QMainWindow):
     def release(self):
         endpoint = self.current_endpoint()
         state = self.get_session(endpoint)
+        if state is not None and (state.reconnect_active or state.reconnect_exhausted):
+            self.cancel_reconnect(endpoint, "用户已断开转发，自动重连已取消")
+            return
         if state is not None:
             state.note_text = "正在断开转发…"
             state.note_error = False
@@ -2397,7 +2872,9 @@ def main():
             app.processEvents()
             ready = (win.table.columnCount() == 6 and
                      win.tabs.count() == 1 and
-                     not win.auto.isEnabled())
+                     not win.auto.isEnabled() and
+                     hasattr(win, "update_coordinator") and
+                     win.update_button.text() == "检查更新")
             return 0 if ready else 1
         finally:
             win.closing = True
