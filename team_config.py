@@ -11,6 +11,9 @@ from pathlib import Path
 ROOT = Path.home() / ".adb-team"
 CONFIG = ROOT / "client.json"
 DEFAULT_INTERVAL = 60
+DEFAULT_UPDATE_COUNTDOWN = 60
+MIN_UPDATE_COUNTDOWN = 15
+MAX_UPDATE_COUNTDOWN = 300
 STARTUP_NAME = "ADB Team"
 DEFAULT_SERVICE_DIR = ""
 
@@ -99,6 +102,7 @@ def default_options():
         "device_interval": DEFAULT_INTERVAL,
         "save_password": False,
         "close_action": "ask",
+        "update_countdown_seconds": DEFAULT_UPDATE_COUNTDOWN,
     }
 
 
@@ -124,6 +128,8 @@ def admin_options(raw=None):
         "server_update_url": url,
         "server_update_sha256": digest,
         "server_update_version": version,
+        "update_countdown_seconds": normalize_update_countdown(
+            values.get("update_countdown_seconds")),
     }
 
 
@@ -210,6 +216,30 @@ def validate_interval(value, minimum=5, maximum=86400):
     return value
 
 
+def normalize_update_countdown(value):
+    """Clamp configured update countdowns to the documented 15–300 second range."""
+    if isinstance(value, bool):
+        return DEFAULT_UPDATE_COUNTDOWN
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_UPDATE_COUNTDOWN
+    return min(MAX_UPDATE_COUNTDOWN, max(MIN_UPDATE_COUNTDOWN, seconds))
+
+
+def validate_update_countdown(value):
+    if isinstance(value, bool):
+        raise ValueError("自动更新倒计时必须是整数")
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError("自动更新倒计时必须是整数")
+    seconds = int(text)
+    if not MIN_UPDATE_COUNTDOWN <= seconds <= MAX_UPDATE_COUNTDOWN:
+        raise ValueError("自动更新倒计时必须在 %s 到 %s 秒之间" %
+                         (MIN_UPDATE_COUNTDOWN, MAX_UPDATE_COUNTDOWN))
+    return seconds
+
+
 def normalize_config(raw):
     if not isinstance(raw, dict):
         raw = {}
@@ -222,7 +252,9 @@ def normalize_config(raw):
         endpoint = "%s:%s" % (profile.get("host", ""), profile.get("ssh_port", 22))
         keys = raw.get("keys", {})
         profile["fingerprint"] = keys.get(endpoint, "")
-        raw = {"servers": [profile], "active": 0, "keys": keys}
+        options = raw.get("options", {})
+        raw = {"servers": [profile], "active": 0, "keys": keys,
+               "options": options}
     raw.setdefault("servers", [])
     raw.setdefault("keys", {})
     raw.setdefault("options", {})
@@ -243,6 +275,8 @@ def normalize_config(raw):
         raw["options"]["device_interval"] = max(5, int(raw["options"]["device_interval"]))
     except (TypeError, ValueError):
         raw["options"]["device_interval"] = DEFAULT_INTERVAL
+    raw["options"]["update_countdown_seconds"] = normalize_update_countdown(
+        raw["options"].get("update_countdown_seconds"))
     return raw
 
 

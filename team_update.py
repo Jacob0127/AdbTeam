@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -17,6 +18,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout,
 )
+from team_auto_update import DailyUpdateScheduler, normalize_countdown
 
 
 REPOSITORY = "Jacob0127/AdbTeam"
@@ -519,24 +521,42 @@ class UpdateChecker(QObject):
 
 
 class UpdateDialog(QDialog):
-    """Download an update and return its verified local path when accepted."""
-    def __init__(self, checker, release, parent=None):
+    """Modeless update choice; closing hides UI but keeps the single deadline alive."""
+
+    installRequested = pyqtSignal(str)
+    deferRequested = pyqtSignal(dict)
+    downloadFailed = pyqtSignal(str)
+    downloadStarted = pyqtSignal()
+
+    def __init__(self, checker, release, parent=None, countdown=None, clock=None):
         super().__init__(parent)
         self.checker = checker
         self.release = release
         self.downloaded_path = ""
         self.downloading = False
+        self.clock = clock or time.monotonic
+        self.countdown_seconds = normalize_countdown(
+            countdown if countdown is not None else 60)
+        self.deadline_at = self.clock() + self.countdown_seconds
+        self.tick_timer = QTimer(self)
+        self.tick_timer.timeout.connect(self.update_countdown)
+        self.deadline_timer = QTimer(self)
+        self.deadline_timer.setSingleShot(True)
+        self.deadline_timer.timeout.connect(self.deadline_expired)
         self.setWindowTitle("发现新版本")
-        self.resize(510, 350)
+        self.setModal(False)
+        self.resize(540, 390)
         self.setStyleSheet("""
             QDialog { background:#f4f7fb; color:#29364d; }
             QLabel { color:#29364d; background:transparent; }
             QLabel#title { font:700 22px 'Microsoft YaHei UI'; color:#1b3154; }
             QLabel#text { font:13px 'Microsoft YaHei UI'; color:#65758b; }
+            QLabel#countdown { font:700 15px 'Microsoft YaHei UI'; color:#1e5cc9; }
             QPushButton { font:13px 'Microsoft YaHei UI'; padding:8px 13px;
                           border:1px solid #d4deeb; border-radius:8px; background:white; }
-            QPushButton#primary { color:white; font-weight:600;
-                                  border-color:#2f6fde; background:#2f6fde; }
+            QPushButton#primary { color:white; font-weight:600; border-color:#2f6fde;
+                                  background:#2f6fde; }
+            QPushButton#primary:disabled { color:#e8eef7; background:#9bb6e5; }
             QProgressBar { min-height:16px; border:0; border-radius:8px;
                            background:#e6edf6; text-align:center; }
             QProgressBar::chunk { border-radius:8px; background:#2f6fde; }
@@ -550,8 +570,11 @@ class UpdateDialog(QDialog):
         notes = QLabel(release.get("notes") or "包含稳定性与体验改进。")
         notes.setObjectName("text")
         notes.setWordWrap(True)
-        notes.setTextInteractionFlags(notes.textInteractionFlags())
         outer.addWidget(notes)
+        self.countdown_label = QLabel("")
+        self.countdown_label.setObjectName("countdown")
+        self.countdown_label.setWordWrap(True)
+        outer.addWidget(self.countdown_label)
         self.status = QLabel("更新会先校验 SHA-256，再自动替换并重启程序。")
         self.status.setObjectName("text")
         self.status.setWordWrap(True)
@@ -563,10 +586,14 @@ class UpdateDialog(QDialog):
         outer.addStretch()
         footer = QHBoxLayout()
         footer.addStretch()
-        self.later = QPushButton("稍后")
-        self.later.clicked.connect(self.reject)
-        self.download = QPushButton("下载并更新")
+        self.later = QPushButton("明天再提醒")
+        self.later.setAutoDefault(False)
+        self.later.setDefault(False)
+        self.later.clicked.connect(self.defer_to_tomorrow)
+        self.download = QPushButton("立即更新")
         self.download.setObjectName("primary")
+        self.download.setAutoDefault(False)
+        self.download.setDefault(False)
         self.download.clicked.connect(self.start_download)
         footer.addWidget(self.later)
         footer.addWidget(self.download)
@@ -574,32 +601,309 @@ class UpdateDialog(QDialog):
         checker.signals.progress.connect(self.show_progress)
         checker.signals.downloaded.connect(self.downloaded)
         checker.signals.failed.connect(self.failed)
+        self._arm_deadline()
+        self.update_countdown()
+
+    def _arm_deadline(self):
+        remaining = max(0.0, self.deadline_at - self.clock())
+        self.deadline_timer.start(max(1, int(remaining * 1000)))
+
+    def restart_countdown(self, seconds=None):
+        if self.downloading:
+            return
+        if seconds is not None:
+            self.countdown_seconds = normalize_countdown(seconds)
+        self.deadline_at = self.clock() + self.countdown_seconds
+        self._arm_deadline()
+        self.update_countdown()
+        if self.isVisible():
+            self.tick_timer.start(250)
+
+    def remaining_seconds(self):
+        return max(0, int((self.deadline_at - self.clock() + .999)))
+
+    def update_countdown(self):
+        if self.downloading:
+            return
+        remaining = self.remaining_seconds()
+        self.countdown_label.setText(
+            "将在 %s 秒后自动更新。关闭窗口不会取消；选择“明天再提醒”可推迟。" % remaining)
+        if remaining <= 0:
+            self.deadline_expired()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.downloading:
+            self.update_countdown()
+            self.tick_timer.start(250)
+
+    def hideEvent(self, event):
+        self.tick_timer.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        # The title-bar close is an ignored choice: retain the absolute deadline,
+        # stop display-only updates, and leave no default button to activate.
+        event.ignore()
+        self.hide()
 
     def reject(self):
-        if not self.downloading:
-            super().reject()
+        self.hide()
+
+    def abort(self):
+        self.downloading = False
+        self.tick_timer.stop()
+        self.deadline_timer.stop()
+        self.hide()
+
+    def deadline_expired(self):
+        if self.downloading:
+            return
+        if self.clock() + .001 < self.deadline_at:
+            self._arm_deadline()
+            return
+        self.start_download()
+
+    def defer_to_tomorrow(self):
+        if self.downloading:
+            return
+        self.tick_timer.stop()
+        self.deadline_timer.stop()
+        self.hide()
+        self.deferRequested.emit(dict(self.release))
 
     def start_download(self):
+        if self.downloading:
+            return
         self.downloading = True
+        self.tick_timer.stop()
+        self.deadline_timer.stop()
         self.download.setEnabled(False)
         self.later.setEnabled(False)
+        self.countdown_label.setText("正在下载并校验更新，倒计时已结束。")
         self.status.setText("正在下载并校验更新…")
         self.progress.setValue(0)
         self.progress.show()
         self.checker.download(self.release)
+        self.downloadStarted.emit()
 
     def show_progress(self, value):
+        if not self.downloading:
+            return
         self.progress.setValue(int(value))
+        self.status.setText("正在下载并校验更新… %s%%" % int(value))
 
     def downloaded(self, path):
+        if not self.downloading:
+            return
         self.downloaded_path = path
         self.downloading = False
+        self.tick_timer.stop()
+        self.deadline_timer.stop()
         self.status.setText("校验完成，程序即将重启并完成更新。")
-        QTimer.singleShot(100, self.accept)
+        self.installRequested.emit(path)
 
     def failed(self, message):
+        if not self.downloading:
+            return
         self.downloading = False
-        self.download.setEnabled(True)
-        self.later.setEnabled(True)
+        self.tick_timer.stop()
+        self.deadline_timer.stop()
         self.progress.hide()
         self.status.setText(message)
+        self.hide()
+        self.downloadFailed.emit(str(message or "下载更新失败"))
+
+
+class UpdateCoordinator(QObject):
+    """Shared client/admin update flow with cancellation and one check at a time."""
+
+    checkingChanged = pyqtSignal(bool, bool)
+    stateChanged = pyqtSignal(str)
+    updateAvailable = pyqtSignal(dict, bool)
+    manualMessage = pyqtSignal(str, str, bool)
+    promptOpened = pyqtSignal(dict)
+    installerStarted = pyqtSignal(str)
+
+    def __init__(self, app, current_version, state_path, parent=None,
+                 countdown=60, offline=False, scheduler_factory=DailyUpdateScheduler,
+                 checker_factory=UpdateChecker, dialog_factory=UpdateDialog,
+                 installer=launch_installer, background_provider=None,
+                 scheduler_kwargs=None):
+        super().__init__(parent)
+        self.app = app
+        self.current_version = current_version
+        self.countdown = normalize_countdown(countdown)
+        self.offline = bool(offline)
+        self.installer = installer
+        self.background_provider = background_provider or (lambda: False)
+        self.scheduler = scheduler_factory(
+            app, state_path, parent=self, **(scheduler_kwargs or {}))
+        self.checker = checker_factory(app, current_version, self)
+        self.dialog_factory = dialog_factory
+        self.pending_release = None
+        self.dialog = None
+        self.phase = "idle"
+        self.manual_requested = False
+        self.checker.signals.available.connect(self._on_available)
+        self.checker.signals.up_to_date.connect(self._on_up_to_date)
+        self.checker.signals.failed.connect(self._on_check_failed)
+        self.scheduler.due.connect(self.automatic_check)
+
+    def start(self):
+        if not self.offline:
+            self.scheduler.start()
+
+    def close(self):
+        if self.phase == "closed":
+            return
+        self.scheduler.stop()
+        self.phase = "closed"
+        if self.dialog is not None:
+            self.dialog.abort()
+            self.dialog.deleteLater()
+            self.dialog = None
+
+    def automatic_check(self):
+        if self.phase in ("closed", "auto_check", "manual_check", "prompt", "downloading", "installing"):
+            return
+        self.phase = "auto_check"
+        self.manual_requested = False
+        LOG.info("每日自动更新检查启动 app=%s", self.app)
+        self.checkingChanged.emit(True, False)
+        self.checker.check()
+
+    def manual_check(self):
+        if self.phase == "closed":
+            return
+        if self.phase == "prompt" and self.dialog is not None:
+            # A deliberate manual check cancels the existing deadline, then reopens
+            # the same dialog with a fresh configured countdown. No second dialog/check.
+            self.dialog.restart_countdown(self.countdown)
+            self.dialog.show()
+            self.dialog.raise_()
+            self.dialog.activateWindow()
+            self.promptOpened.emit(dict(self.pending_release))
+            return
+        if self.phase == "auto_check":
+            self.manual_requested = True
+            return
+        if self.phase in ("manual_check", "downloading", "installing"):
+            return
+        self.phase = "manual_check"
+        self.manual_requested = False
+        self.checkingChanged.emit(True, True)
+        self.checker.check()
+
+    def _manual_origin(self):
+        return self.phase == "manual_check" or self.manual_requested
+
+    def _finish_checking(self, manual):
+        self.manual_requested = False
+        self.checkingChanged.emit(False, bool(manual))
+
+    def _on_available(self, release):
+        if self.phase not in ("auto_check", "manual_check"):
+            return
+        manual = self._manual_origin()
+        self.scheduler.record_result("new_version", release.get("version", ""))
+        self.pending_release = dict(release)
+        self._finish_checking(manual)
+        self.phase = "prompt"
+        self.updateAvailable.emit(dict(release), manual)
+        self.show_prompt(reset_countdown=False)
+
+    def _on_up_to_date(self, version):
+        if self.phase not in ("auto_check", "manual_check"):
+            return
+        manual = self._manual_origin()
+        self.scheduler.record_result("up_to_date", version)
+        self.phase = "idle"
+        self._finish_checking(manual)
+        self.stateChanged.emit(self.phase)
+        if manual:
+            self.manualMessage.emit(
+                "检查更新", "当前已是最新版本（%s）。" % version, False)
+
+    def _on_check_failed(self, message):
+        if self.phase not in ("auto_check", "manual_check"):
+            # Download failures are handled by the dialog's one-shot failure signal.
+            return
+        manual = self._manual_origin()
+        if manual:
+            title = "检查更新"
+            self.scheduler.record_result("check_failed")
+        else:
+            title = "自动检查更新失败"
+            self.scheduler.mark_failed_and_defer("check_failed")
+        self.phase = "idle"
+        self._finish_checking(manual)
+        self.stateChanged.emit(self.phase)
+        self.manualMessage.emit(title, str(message or "检查更新失败"), True)
+
+    def show_prompt(self, reset_countdown=False):
+        if self.pending_release is None or self.phase == "closed":
+            return
+        if self.dialog is None:
+            self.dialog = self.dialog_factory(
+                self.checker, self.pending_release, self.parent(), countdown=self.countdown)
+            self.dialog.installRequested.connect(self._on_install_requested)
+            self.dialog.deferRequested.connect(self._on_defer_requested)
+            self.dialog.downloadFailed.connect(self._on_download_failed)
+            self.dialog.downloadStarted.connect(self._on_download_started)
+        elif reset_countdown and not self.dialog.downloading:
+            self.dialog.restart_countdown(self.countdown)
+        self.dialog.show()
+        self.dialog.raise_()
+        self.dialog.activateWindow()
+        self.promptOpened.emit(dict(self.pending_release))
+
+    def _dispose_dialog(self):
+        dialog, self.dialog = self.dialog, None
+        if dialog is not None:
+            dialog.abort()
+            dialog.deleteLater()
+
+    def _on_defer_requested(self, release):
+        version = str((release or self.pending_release or {}).get("version", ""))
+        self.scheduler.defer_until_tomorrow("deferred", version)
+        self.pending_release = None
+        self.phase = "idle"
+        self._dispose_dialog()
+        self.stateChanged.emit(self.phase)
+
+    def _on_download_started(self):
+        if self.phase == "prompt":
+            self.phase = "downloading"
+            self.stateChanged.emit(self.phase)
+
+    def _on_install_requested(self, path):
+        if self.phase == "closed" or self.phase == "installing" or self.pending_release is None:
+            return
+        self.phase = "installing"
+        self.stateChanged.emit(self.phase)
+        version = str(self.pending_release.get("version", ""))
+        if self.dialog is not None:
+            self.dialog.hide()
+        try:
+            self.installer(path, background=bool(self.background_provider()))
+        except Exception as exc:
+            self._update_failed(str(exc), version)
+            return
+        self.scheduler.record_installed(version)
+        self.phase = "installed"
+        self.pending_release = None
+        self._dispose_dialog()
+        self.installerStarted.emit(str(path))
+
+    def _on_download_failed(self, message):
+        version = str((self.pending_release or {}).get("version", ""))
+        self._update_failed(message, version)
+
+    def _update_failed(self, message, version):
+        self.scheduler.mark_failed_and_defer("update_failed", version)
+        self.pending_release = None
+        self.phase = "idle"
+        self._dispose_dialog()
+        self.stateChanged.emit(self.phase)
+        self.manualMessage.emit("更新失败", str(message or "更新失败"), True)
