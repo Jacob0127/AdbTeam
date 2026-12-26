@@ -32,8 +32,8 @@ from team_link import (
 )
 from team_update import UpdateChecker, UpdateDialog, launch_installer
 from team_server_update import (
-    ServerUpdateError, cleanup_server_package, download_server_release,
-    resolve_server_release,
+    SOURCE_LABELS, ServerUpdateError, cleanup_server_package,
+    download_server_release, resolve_server_release, verify_release_version,
 )
 from team_config import (
     DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
@@ -984,8 +984,9 @@ class MainWindow(QMainWindow):
             "更新服务端", self.update_all_server_packages, "headerAction")
         self.service_package_update.setProperty("tone", "accent")
         self.service_package_update.setToolTip(
-            "有本地 adb-team-server.zip 时优先使用；没有时从 Gitee/GitHub "
-            "下载校验后更新。")
+            "远端最新优先：默认 auto 查询 Gitee 与 GitHub 最新发布并采用"
+            "数值版本更高者，同版本优先 Gitee；本地 adb-team-server.zip 仅在 "
+            "server_update_source=local 时使用。")
         for control in (self.service_toggle, self.service_stop, self.autostart_on,
                         self.autostart_off, self.service_package_update):
             control.setFixedSize(90, 34)
@@ -1539,19 +1540,29 @@ class MainWindow(QMainWindow):
     def prepared_server_package(self):
         options = self.settings.get("options", {})
         source = options.get("server_update_source", "auto")
-        package = server_package_path() if source in ("auto", "local") else None
-        if source == "local" or (source == "auto" and package is not None):
+        if source == "local":
+            package = server_package_path()
             if package is None:
                 QMessageBox.warning(
                     self, "更新服务端",
+                    "当前为显式本地更新源（server_update_source=local），"
                     "未找到 adb-team-server.zip。请把它放在管理端 EXE 同目录、"
-                    "选择 Gitee/GitHub 更新源，或切回自动更新源。")
+                    "源码 dist 目录或当前目录 dist 目录；如需从远端最新更新，"
+                    "请把 server_update_source 改为 auto、gitee 或 github。")
                 return None, None
             try:
                 info = validate_server_package(package)
+                version = verify_release_version(
+                    info.get("release"), options.get("server_update_version", ""))
             except ValueError as exc:
                 QMessageBox.warning(self, "更新服务端", str(exc))
                 return None, None
+            except ServerUpdateError as exc:
+                QMessageBox.warning(self, "更新服务端", str(exc))
+                return None, None
+            info = dict(info)
+            info.update(version=version, source_label=SOURCE_LABELS["local"],
+                        source_url=str(package), metadata_url="")
             self.remote_server_release = ""
             return package, info
         try:

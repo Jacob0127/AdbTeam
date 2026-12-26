@@ -413,10 +413,20 @@ class Validation(unittest.TestCase):
         archive = server_package_bytes("2.4.0", "remote-new",
                                        test_service_source("2.4.0"))
         digest = hashlib.sha256(archive).hexdigest()
+        github_url = ("https://github.com/%s/releases/download/v2.4.0/%s" %
+                      (team_server_update.REPOSITORY,
+                       team_server_update.SERVER_PACKAGE_NAME))
         manifest = json.dumps({
             "version": "2.4.0", "notes": "remote test", "assets": {},
             "server_package": {"url": team_server_update.GITEE_SERVER_URL,
                                "sha256": digest, "size": len(archive)},
+        }).encode("utf8")
+        github_api = json.dumps({
+            "tag_name": "v2.4.0", "assets": [{
+                "name": team_server_update.SERVER_PACKAGE_NAME,
+                "browser_download_url": github_url, "size": len(archive),
+                "digest": "sha256:" + digest,
+            }],
         }).encode("utf8")
         calls = []
 
@@ -424,6 +434,8 @@ class Validation(unittest.TestCase):
             calls.append((request.full_url, timeout))
             if request.full_url == team_server_update.GITEE_MANIFEST_URL:
                 return MemoryResponse(manifest, content_type="application/json")
+            if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                return MemoryResponse(github_api, content_type="application/json")
             if request.full_url == team_server_update.GITEE_SERVER_URL:
                 return MemoryResponse(archive)
             raise AssertionError("unexpected request: %s" % request.full_url)
@@ -436,9 +448,11 @@ class Validation(unittest.TestCase):
         try:
             self.assertEqual([call[0] for call in calls], [
                 team_server_update.GITEE_MANIFEST_URL,
+                team_server_update.GITHUB_LATEST_RELEASE_URL,
                 team_server_update.GITEE_SERVER_URL])
             self.assertEqual(calls[0][1], 7)
-            self.assertEqual(calls[1][1], 9)
+            self.assertEqual(calls[1][1], 7)
+            self.assertEqual(calls[2][1], 9)
             self.assertEqual(info["source"], "gitee")
             self.assertEqual(info["version"], "2.4.0")
             self.assertEqual(info["sha256"], digest)
@@ -534,6 +548,398 @@ class Validation(unittest.TestCase):
         self.assertEqual((legacy.sha256, legacy.size), pin)
         self.assertEqual(legacy.url, github_url.replace("v2.4.1", "v1.1.35"))
         self.assertEqual(legacy_calls[-1], team_server_update.GITHUB_MANIFEST_URL)
+
+    def test_remote_auto_selects_higher_numeric_version_and_tie_uses_gitee(self):
+        import team_server_update
+
+        cases = [
+            ("1.1.9", "1.1.10", "github", "1.1.10"),
+            ("1.1.10", "1.1.9", "gitee", "1.1.10"),
+            ("2.0.0", "2.0.0", "gitee", "2.0.0"),
+            ("2.0", "2.0.0", "gitee", "2.0"),
+        ]
+        for gitee_version, github_version, expected_source, expected_version in cases:
+            with self.subTest(gitee=gitee_version, github=github_version):
+                gitee_archive = server_package_bytes(gitee_version)
+                github_archive = server_package_bytes(github_version)
+                gitee_digest = hashlib.sha256(gitee_archive).hexdigest()
+                github_digest = hashlib.sha256(github_archive).hexdigest()
+                gitee_manifest = json.dumps({
+                    "version": gitee_version, "assets": {},
+                    "server_package": {"url": team_server_update.GITEE_SERVER_URL,
+                                       "sha256": gitee_digest,
+                                       "size": len(gitee_archive)},
+                }).encode("utf8")
+                github_url = (
+                    "https://github.com/%s/releases/download/v%s/%s" %
+                    (team_server_update.REPOSITORY, github_version,
+                     team_server_update.SERVER_PACKAGE_NAME))
+                github_api = json.dumps({
+                    "tag_name": "v" + github_version, "assets": [{
+                        "name": team_server_update.SERVER_PACKAGE_NAME,
+                        "browser_download_url": github_url,
+                        "size": len(github_archive),
+                        "digest": "sha256:" + github_digest,
+                    }],
+                }).encode("utf8")
+                calls = []
+
+                def opener(request, timeout=0):
+                    calls.append(request.full_url)
+                    if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                        return MemoryResponse(gitee_manifest,
+                                              content_type="application/json")
+                    if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                        return MemoryResponse(github_api,
+                                              content_type="application/json")
+                    raise AssertionError("unexpected request: %s" % request.full_url)
+
+                with self.assertLogs("adb-team.server.update", level="INFO") as logs:
+                    release = team_server_update.resolve_server_release(
+                        "auto", opener=opener)
+                self.assertEqual(release.source, expected_source)
+                self.assertEqual(release.version, expected_version)
+                self.assertEqual(calls, [team_server_update.GITEE_MANIFEST_URL,
+                                        team_server_update.GITHUB_LATEST_RELEASE_URL])
+                output = "\n".join(logs.output)
+                if expected_source == "github":
+                    self.assertIn("选择数值更高的 GitHub", output)
+                else:
+                    self.assertIn("按确定性优先级选择 Gitee", output)
+
+    def test_remote_auto_uses_only_surviving_source_when_one_fails(self):
+        import team_server_update
+
+        archive = server_package_bytes("1.1.10")
+        digest = hashlib.sha256(archive).hexdigest()
+        gitee_manifest = json.dumps({
+            "version": "1.1.10", "assets": {},
+            "server_package": {"url": team_server_update.GITEE_SERVER_URL,
+                               "sha256": digest, "size": len(archive)},
+        }).encode("utf8")
+        github_url = ("https://github.com/%s/releases/download/v1.1.10/%s" %
+                      (team_server_update.REPOSITORY,
+                       team_server_update.SERVER_PACKAGE_NAME))
+        github_api = json.dumps({
+            "tag_name": "v1.1.10", "assets": [{
+                "name": team_server_update.SERVER_PACKAGE_NAME,
+                "browser_download_url": github_url, "size": len(archive),
+                "digest": "sha256:" + digest,
+            }],
+        }).encode("utf8")
+
+        for failing in ("gitee", "github"):
+            with self.subTest(failing=failing):
+                calls = []
+
+                def opener(request, timeout=0):
+                    calls.append(request.full_url)
+                    url = request.full_url
+                    if failing == "gitee" and url == team_server_update.GITEE_MANIFEST_URL:
+                        raise OSError("gitee unavailable")
+                    if failing == "gitee" and url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                        return MemoryResponse(github_api,
+                                              content_type="application/json")
+                    if failing == "github" and url in (
+                            team_server_update.GITHUB_LATEST_RELEASE_URL,
+                            team_server_update.GITHUB_MANIFEST_URL):
+                        raise OSError("github unavailable")
+                    if failing == "github" and url == team_server_update.GITEE_MANIFEST_URL:
+                        return MemoryResponse(gitee_manifest,
+                                              content_type="application/json")
+                    raise AssertionError("unexpected request: %s" % url)
+
+                with self.assertLogs("adb-team.server.update", level="INFO"):
+                    release = team_server_update.resolve_server_release(
+                        "auto", opener=opener)
+                expected = "github" if failing == "gitee" else "gitee"
+                self.assertEqual(release.source, expected)
+                self.assertEqual(release.version, "1.1.10")
+                self.assertEqual(calls[0], team_server_update.GITEE_MANIFEST_URL)
+                self.assertIn(team_server_update.GITHUB_LATEST_RELEASE_URL, calls)
+
+    def test_remote_checks_expected_version_and_package_release(self):
+        import team_server_update
+
+        right_archive = server_package_bytes("2.4.0")
+        wrong_archive = server_package_bytes("2.4.1")
+        wrong_digest = hashlib.sha256(wrong_archive).hexdigest()
+        gitee_manifest = json.dumps({
+            "version": "2.4.0", "assets": {},
+            "server_package": {"url": team_server_update.GITEE_SERVER_URL,
+                               "sha256": wrong_digest, "size": len(wrong_archive)},
+        }).encode("utf8")
+        github_url = ("https://github.com/%s/releases/download/v2.4.0/%s" %
+                      (team_server_update.REPOSITORY,
+                       team_server_update.SERVER_PACKAGE_NAME))
+        github_api = json.dumps({
+            "tag_name": "v2.4.0", "assets": [{
+                "name": team_server_update.SERVER_PACKAGE_NAME,
+                "browser_download_url": github_url,
+                "size": len(right_archive),
+                "digest": "sha256:" + hashlib.sha256(right_archive).hexdigest(),
+            }],
+        }).encode("utf8")
+
+        def opener(request, timeout=0):
+            if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                return MemoryResponse(gitee_manifest, content_type="application/json")
+            if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                return MemoryResponse(github_api, content_type="application/json")
+            if request.full_url == team_server_update.GITEE_SERVER_URL:
+                return MemoryResponse(wrong_archive)
+            raise AssertionError("unexpected request: %s" % request.full_url)
+
+        for source in ("auto", "gitee", "github"):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(team_server_update.ServerUpdateError,
+                                            "期望版本 2.5.0"):
+                    team_server_update.resolve_server_release(
+                        source, version="v2.5.0", opener=opener)
+        release = team_server_update.resolve_server_release("auto", opener=opener)
+        self.assertEqual(release.source, "gitee")
+        with self.assertRaisesRegex(team_server_update.ServerUpdateError,
+                                    "包版本 2.4.1 与更新源版本 2.4.0 不一致"):
+            team_server_update.download_server_release(release, opener=opener)
+
+    def test_explicit_remote_source_modes_and_direct_url_remain_valid(self):
+        import team_server_update
+
+        gitee_archive = server_package_bytes("1.2.3")
+        gitee_digest = hashlib.sha256(gitee_archive).hexdigest()
+        gitee_manifest = json.dumps({
+            "version": "1.2.3", "assets": {},
+            "server_package": {"url": team_server_update.GITEE_SERVER_URL,
+                               "sha256": gitee_digest, "size": len(gitee_archive)},
+        }).encode("utf8")
+        github_archive = server_package_bytes("4.5.6")
+        github_digest = hashlib.sha256(github_archive).hexdigest()
+        github_url = ("https://github.com/%s/releases/download/v4.5.6/%s" %
+                      (team_server_update.REPOSITORY,
+                       team_server_update.SERVER_PACKAGE_NAME))
+        github_api = json.dumps({
+            "tag_name": "v4.5.6", "assets": [{
+                "name": team_server_update.SERVER_PACKAGE_NAME,
+                "browser_download_url": github_url, "size": len(github_archive),
+                "digest": "sha256:" + github_digest,
+            }],
+        }).encode("utf8")
+
+        gitee_calls = []
+
+        def gitee_opener(request, timeout=0):
+            gitee_calls.append(request.full_url)
+            if request.full_url == team_server_update.GITEE_MANIFEST_URL:
+                return MemoryResponse(gitee_manifest, content_type="application/json")
+            if request.full_url == team_server_update.GITEE_SERVER_URL:
+                return MemoryResponse(gitee_archive)
+            raise AssertionError("explicit Gitee queried another source")
+
+        gitee = team_server_update.resolve_server_release(
+            "gitee", version="1.2.3", opener=gitee_opener)
+        self.assertEqual((gitee.source, gitee.version), ("gitee", "1.2.3"))
+        self.assertEqual(gitee_calls, [team_server_update.GITEE_MANIFEST_URL])
+
+        github_calls = []
+
+        def github_opener(request, timeout=0):
+            github_calls.append(request.full_url)
+            if request.full_url == team_server_update.GITHUB_LATEST_RELEASE_URL:
+                return MemoryResponse(github_api, content_type="application/json")
+            raise AssertionError("explicit GitHub queried another source")
+
+        github = team_server_update.resolve_server_release(
+            "github", version="4.5.6", opener=github_opener)
+        self.assertEqual((github.source, github.version), ("github", "4.5.6"))
+        self.assertEqual(github_calls, [team_server_update.GITHUB_LATEST_RELEASE_URL])
+
+        direct = team_server_update.resolve_server_release(
+            "url", direct_url=team_server_update.GITEE_SERVER_URL,
+            sha256=gitee_digest, version="v1.2.3")
+        self.assertEqual((direct.source, direct.version), ("direct", "1.2.3"))
+        package, info = team_server_update.download_server_release(
+            direct, opener=gitee_opener)
+        try:
+            self.assertEqual(info["version"], "1.2.3")
+            self.assertEqual(info["source"], "direct")
+            self.assertEqual(package.read_bytes(), gitee_archive)
+        finally:
+            team_server_update.cleanup_server_package(package, info)
+
+    def test_cli_auto_ignores_local_zip_and_explicit_local_is_available(self):
+        import contextlib
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import team_server_update
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            local_zip = root / "adb-team-server.zip"
+            local_zip.write_bytes(server_package_bytes("2.4.0"))
+            local_before = local_zip.read_bytes()
+            remote_archive = server_package_bytes("9.1.0")
+            remote_package = root / "verified-remote.zip"
+            remote_package.write_bytes(remote_archive)
+            remote_info = {"version": "9.1.0", "size": len(remote_archive),
+                           "sha256": hashlib.sha256(remote_archive).hexdigest(),
+                           "source_label": "GitHub Release",
+                           "source_url": team_server_update.GITHUB_LATEST_RELEASE_URL,
+                           "temporary_directory": ""}
+            release = team_server_update.ServerRelease(
+                "9.1.0", "github", "https://github.com/%s/releases/download/v9.1.0/%s" %
+                (team_server_update.REPOSITORY, team_server_update.SERVER_PACKAGE_NAME),
+                remote_info["sha256"], len(remote_archive))
+            resolver = mock.Mock(return_value=release)
+            downloader = mock.Mock(return_value=(remote_package, remote_info))
+            local_loader = mock.Mock(side_effect=AssertionError("auto used local zip"))
+            original_cwd = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(team_server_update, "resolve_server_release", resolver), \
+                        mock.patch.object(team_server_update, "download_server_release", downloader), \
+                        mock.patch.object(team_server_update, "prepare_local_server_package", local_loader):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    output = root / "auto-output.zip"
+                    with contextlib.redirect_stdout(stdout), \
+                            contextlib.redirect_stderr(stderr):
+                        code = team_server_update.main([
+                            "--source", "auto", "--output", str(output)])
+                    self.assertEqual(code, 0, stderr.getvalue())
+                    summary = json.loads(stdout.getvalue())
+                    self.assertEqual(summary["version"], "9.1.0")
+                    self.assertEqual(summary["source"], "GitHub Release")
+                    self.assertEqual(output.read_bytes(), remote_archive)
+                    self.assertEqual(resolver.call_args.args[0], "auto")
+                    self.assertEqual(downloader.call_args.args, (release,))
+                    local_loader.assert_not_called()
+                    self.assertEqual(local_zip.read_bytes(), local_before)
+
+                    resolver.side_effect = team_server_update.ServerUpdateError(
+                        "无法从 Gitee 或 GitHub 获取可校验的服务端更新包")
+                    downloader.reset_mock()
+                    failed_output = root / "failed-output.zip"
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), \
+                            contextlib.redirect_stderr(stderr):
+                        code = team_server_update.main([
+                            "--source", "auto", "--output", str(failed_output)])
+                    self.assertEqual(code, 1)
+                    self.assertIn("无法从 Gitee 或 GitHub", stderr.getvalue())
+                    self.assertFalse(failed_output.exists())
+                    downloader.assert_not_called()
+                    local_loader.assert_not_called()
+                    self.assertEqual(local_zip.read_bytes(), local_before)
+                local_output = root / "local-output.zip"
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with self.assertLogs("adb-team.server.update", level="INFO"), \
+                        contextlib.redirect_stdout(stdout), \
+                        contextlib.redirect_stderr(stderr):
+                    code = team_server_update.main([
+                        "--source", "local", "--version", "v2.4.0",
+                        "--output", str(local_output)])
+                self.assertEqual(code, 0, stderr.getvalue())
+                summary = json.loads(stdout.getvalue())
+                self.assertEqual(summary["version"], "2.4.0")
+                self.assertIn("本地离线包", summary["source"])
+                self.assertEqual(local_output.read_bytes(), local_before)
+                self.assertEqual(local_zip.read_bytes(), local_before)
+
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), \
+                        contextlib.redirect_stderr(stderr):
+                    code = team_server_update.main([
+                        "--source", "local", "--version", "2.5.0"])
+                self.assertEqual(code, 1)
+                self.assertIn("与期望版本 2.5.0 不一致", stderr.getvalue())
+            finally:
+                os.chdir(original_cwd)
+
+    def test_admin_auto_with_local_zip_still_downloads_latest_remote(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import tempfile
+        from pathlib import Path
+        from PyQt6.QtWidgets import QApplication
+        import team_admin
+        import team_server_update
+
+        app = QApplication.instance() or QApplication([])
+        originals = (team_admin.server_package_path,
+                     team_admin.validate_server_package,
+                     team_admin.resolve_server_release,
+                     team_admin.download_server_release)
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                local_zip = root / "adb-team-server.zip"
+                local_zip.write_bytes(server_package_bytes("1.1.0"))
+                remote_zip = root / "remote.zip"
+                remote_zip.write_bytes(server_package_bytes("9.2.0"))
+                local_lookups = []
+
+                def local_lookup():
+                    local_lookups.append(True)
+                    return local_zip
+
+                def forbidden_local_validation(path):
+                    raise AssertionError("auto validated local zip: %s" % path)
+
+                source_calls = []
+                release = team_server_update.ServerRelease(
+                    "9.2.0", "gitee", team_server_update.GITEE_SERVER_URL,
+                    "b" * 64, 2048)
+
+                def resolve(source, **kwargs):
+                    source_calls.append((source, kwargs))
+                    return release
+
+                remote_info = {
+                    "version": "9.2.0", "size": 2048, "sha256": "b" * 64,
+                    "source": "gitee", "source_label": "Gitee release-assets",
+                    "source_url": team_server_update.GITEE_SERVER_URL,
+                    "temporary_directory": "",
+                }
+                download_calls = []
+
+                def download(value):
+                    download_calls.append(value)
+                    return remote_zip, dict(remote_info)
+
+                window = team_admin.MainWindow(offline=True)
+                team_admin.server_package_path = local_lookup
+                team_admin.validate_server_package = forbidden_local_validation
+                team_admin.resolve_server_release = resolve
+                team_admin.download_server_release = download
+                window.settings["options"]["server_update_source"] = "auto"
+                window.cfg["servers"] = [{"name": "one", "host": "127.0.0.1",
+                                           "ssh_user": "one", "ssh_port": 22,
+                                           "api_port": 8000}]
+                confirmations = []
+                window.confirm = lambda title, text: confirmations.append(text) or True
+                calls = []
+                window.run_service_action = (
+                    lambda action, indexes, confirmed=False, package_path=None:
+                    calls.append((action, list(indexes), confirmed, package_path)))
+                window.update_server_package(0)
+                self.assertEqual(calls[0][:2], ("update", [0]))
+                self.assertEqual(calls[0][3], remote_zip)
+                self.assertEqual(local_lookups, [])
+                self.assertEqual(len(source_calls), 1)
+                self.assertEqual(source_calls[0][0], "auto")
+                self.assertEqual(download_calls, [release])
+                self.assertEqual(window.remote_server_release, "9.2.0")
+                self.assertIn("Gitee release-assets", confirmations[0])
+                self.assertNotIn("本地离线包", confirmations[0])
+                window.cleanup_prepared_package()
+        finally:
+            (team_admin.server_package_path, team_admin.validate_server_package,
+             team_admin.resolve_server_release, team_admin.download_server_release) = originals
+            if window is not None:
+                window.closing = True
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
 
     def test_gitee_legacy_manifest_uses_contents_api_checksum(self):
         import base64
@@ -863,6 +1269,8 @@ class Validation(unittest.TestCase):
         self.assertEqual(normalized["options"]["server_update_source"], "github")
         self.assertEqual(normalized["options"]["server_update_sha256"], "a" * 64)
         self.assertEqual(normalized["options"]["server_update_version"], "2.4.0")
+        local = admin_settings({"options": {"server_update_source": "local"}})
+        self.assertEqual(local["options"]["server_update_source"], "local")
         invalid = admin_settings({"options": {
             "server_update_source": "evil",
             "server_update_url": "bad\nvalue",
@@ -2054,6 +2462,7 @@ class Validation(unittest.TestCase):
         window = None
         try:
             window = team_admin.MainWindow(offline=True)
+            window.settings["options"]["server_update_source"] = "local"
             window.cfg["servers"] = [
                 {"name": "one", "host": "127.0.0.1", "ssh_user": "one",
                  "ssh_port": 22, "api_port": 8000},
@@ -2062,7 +2471,8 @@ class Validation(unittest.TestCase):
             ]
             package = Path("D:/ideaCode/adbtool/dist/adb-team-server.zip")
             team_admin.server_package_path = lambda: package
-            team_admin.validate_server_package = lambda path: {"size": 2048}
+            team_admin.validate_server_package = lambda path: {
+                "size": 2048, "sha256": "a" * 64, "release": "2.4.0"}
             confirmations = []
             window.confirm = lambda title, text: confirmations.append(
                 (title, text)) or True
@@ -2097,12 +2507,14 @@ class Validation(unittest.TestCase):
         window = None
         try:
             window = team_admin.MainWindow(offline=True)
+            window.settings["options"]["server_update_source"] = "local"
             window.cfg["servers"] = [{"name": "目标服务器", "host": "127.0.0.1",
                                        "ssh_user": "user", "ssh_port": 22,
                                        "api_port": 8000, "service_dir": ""}]
             package = Path("D:/ideaCode/adbtool/dist/adb-team-server.zip")
             team_admin.server_package_path = lambda: package
-            team_admin.validate_server_package = lambda path: {"size": 2048}
+            team_admin.validate_server_package = lambda path: {
+                "size": 2048, "sha256": "a" * 64, "release": "2.4.0"}
             window.confirm = lambda title, text: True
             calls = []
             window.run_service_action = (

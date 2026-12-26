@@ -43,7 +43,7 @@ Linux：team_server.py（仅监听 127.0.0.1）
 | `team_update.py` | GitHub Release 更新检查、校验和自动替换 |
 | `team_server_update.py` | 从公开 Gitee/GitHub 发布源解析、下载并校验服务端包；可选命令行批量更新 |
 
-`AdbForwardAdmin.exe` 只在本机运行。点击“更新服务端”时，它会把验证后的服务端压缩包通过 SSH 上传并替换服务器上的四个文件，不会把管理端程序上传到服务器。管理端同目录已有 `adb-team-server.zip` 时继续优先使用本地包；没有本地包时会直接从公开发布源下载，不需要事先准备 zip。
+`AdbForwardAdmin.exe` 只在本机运行。点击“更新服务端”时，它会把验证后的服务端压缩包通过 SSH 上传并替换服务器上的四个文件，不会把管理端程序上传到服务器。默认 `auto` 每次都只依据 Gitee 与 GitHub 的最新公开发布，即使管理端同目录已有 `adb-team-server.zip` 也会忽略，因此不需要事先准备 zip。本地包只供显式离线模式使用。
 
 ## 环境要求
 
@@ -95,7 +95,7 @@ python3 team_server.py \
 4. 点击“刷新状态”检查服务；可单台或批量开启、关闭。
 5. 双击服务器查看服务日志。
 6. 点击“使用中”人数，查看端口、用户、计算机和设备信息。
-7. 顶部“更新服务端”更新全部服务器，表格每行的“更新”只更新对应服务器。默认自动模式：管理端同目录存在 `adb-team-server.zip` 时使用本地包；不存在时从 Gitee 获取，失败后回退 GitHub。两种方式都不需要服务器具备外网访问能力。
+7. 顶部“更新服务端”更新全部服务器，表格每行的“更新”只更新对应服务器。默认 `auto` 会查询 Gitee 与 GitHub 的最新可校验发布，两源都成功时采用数值版本更高者（同版本优先 Gitee），只有一源可用时采用另一源；两源都失败就报错并保留旧服务，不会改用本机 zip。只有把管理端配置为 `server_update_source=local` 或 CLI 使用 `--source local` 时才离线使用本机 `adb-team-server.zip`。远端下载在管理端完成，不需要服务器具备外网访问能力。
 8. 如果远端找不到服务，管理端会打开服务器目录浏览器；可进入文件夹、返回主目录或根目录、刷新、新建文件夹并选择当前目录，确认后自动上传四个服务端文件并启动服务。
 9. 顶部“全开自启/全关自启”可批量管理开机自启动，表格“自启”列可单独开启或关闭某台服务器。开启自启时原本停止的服务会立即启动；关闭自启不会停止当前运行的服务。服务器优先使用 systemd 用户服务与 linger，不支持时自动降级为 `crontab @reboot`。
 
@@ -111,8 +111,8 @@ python3 team_server.py \
 
 | 值 | 行为 |
 |---|---|
-| `auto`（默认） | 存在本地 zip 时沿用本地包；否则 Gitee 优先，失败回退 GitHub |
-| `local` | 只使用管理端 EXE 同目录、`dist` 目录或当前目录 `dist` 下的 `adb-team-server.zip` |
+| `auto`（默认） | 忽略本地 zip，查询 Gitee 与 GitHub 的最新公开发布；两源均可用时选数值版本更高者，同版本优先 Gitee；一源失败时使用另一源；两源均失败则报错，保留旧服务 |
+| `local` | 显式离线模式，只使用管理端 EXE 同目录、`dist` 目录或当前目录 `dist` 下的 `adb-team-server.zip`，并校验四个文件、ZIP 完整性和 `RELEASE` |
 | `gitee` | 忽略本地包，从 `https://gitee.com/jacob0127/AdbTeam/raw/release-assets/` 获取 |
 | `github` | 忽略本地包，从 GitHub 最新 Release 获取 |
 | `url` | 使用 `server_update_url` 指定的 Gitee/GitHub HTTPS 直链，必须同时配置 64 位 `server_update_sha256` |
@@ -131,13 +131,14 @@ python3 team_server.py \
 }
 ```
 
-指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version` 可填期望版本（如 `1.1.35`）；填写后还会与压缩包内 `team_service.py` 的 `RELEASE` 核对。
+指定一个已公开的 Gitee/GitHub 地址时，`url` 必须以 `/adb-team-server.zip` 结尾，`sha256` 必须从可信发布说明获得。`server_update_version`（或 CLI `--version`）可填期望版本（如 `1.1.35`）；填写后会同时核对所选更新源版本和压缩包内 `team_service.py` 的 `RELEASE`，任何不一致都会中止更新。
 
 也可以用源码命令行完成同样的流程。以下命令只下载并校验，不连接服务器：
 
 ```powershell
 python team_server_update.py --source auto
 python team_server_update.py --source gitee --output dist\adb-team-server.zip
+python team_server_update.py --source local --version 1.1.35
 ```
 
 加上 `--apply` 会读取 `~/.adb-team/admin.json` 并用 SSH 更新其中的服务器；`--server` 可按名称或主机地址筛选，可重复：
@@ -145,15 +146,20 @@ python team_server_update.py --source gitee --output dist\adb-team-server.zip
 ```powershell
 python team_server_update.py --source auto --apply
 python team_server_update.py --source github --apply --server 10.0.0.12
+python team_server_update.py --source local --apply
 python team_server_update.py --source url --url https://gitee.com/OWNER/REPO/raw/main/adb-team-server.zip --sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --apply
 ```
+
+`--source auto`（默认）不会读取当前目录的 `adb-team-server.zip`；要离线使用本机包必须显式传入 `--source local`。此时会从当前目录、`dist`、源码旁 `dist` 或 Python 可执行文件同目录查找并校验本地包。说明：远端 `auto` 按数字分段比较版本（如 `1.1.10` 高于 `1.1.9`），完全同版本时固定优先 Gitee；远端全部失败时退出码为 1，不生成输出包，也不做本地回退。
 
 GitHub/Gitee API 的匿名额度不足或需要私有仓库权限时，可分别设置环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）和 `GITEE_TOKEN`。令牌只放在 API 请求头中，不写入配置、URL 或日志，也不会随服务端压缩包上传。
 
 服务端更新的完整性保障：
 
 - 只接受固定仓库地址，或用户明确提供 SHA-256 的 Gitee/GitHub HTTPS 直链；只跟随 Gitee 内容 CDN 和 GitHub Release 资产 CDN 的 HTTPS 重定向，拒绝降级到 HTTP、带账号密码的地址及跨源跳转。
+- 普通 `auto` 同时解析两个远端的最新可校验发布：只有两源的最新发布都携带受信任来源、大小和 SHA-256（或符合已发布版本的旧清单校验规则）才参与比较；数值版本更高者胜出，完全相同的数值版本固定选择 Gitee。单源损坏或不可达时使用另一源；两源都失败即报错，绝不静默采用本地旧包。
 - 发布清单 `update.json` 从下一次发布起包含 `server_package.url`、`sha256` 和 `size`。对于已经发布的 v1.1.35，Gitee 用公开 Contents API 的内容计算摘要并与 raw 下载交叉校验；GitHub 使用 API 的 `digest`，API 匿名额度耗尽时使用已核实的 v1.1.35 固定摘要。没有可信摘要的旧版本或未知响应不会更新。
+- 下载后的包必须通过 ZIP CRC、路径/重复条目/文件集合检查；包内 `RELEASE` 必须有效且与更新源版本一致；用户指定的期望版本还会在解析和落盘前核对。任何下载、摘要、版本或 SSH 更新失败都会保留旧服务文件。
 - 元数据默认 20 秒超时，压缩包默认 60 秒；可用 `--metadata-timeout`、`--download-timeout` 调整。压缩包下载上限 20 MiB，清单/API 响应也有独立上限，并核对 `Content-Length`、实际大小、SHA-256、ZIP CRC、四个固定文件名和解压后 100 MiB 上限。拒绝重复条目、绝对路径、`..`、NUL 和加密条目。
 - 下载先写入临时 `.part`，完成上述校验并从 `team_service.py` 提取 `RELEASE` 后才替换临时目标；来源版本、GitHub 标签或用户期望版本不一致即失败。临时文件在完成后清理。
 - 远端替换前使用服务目录中的 `.adb-team-update.lock` 独占锁，另一个更新进程会直接失败。旧文件先复制到唯一备份目录，再逐文件 `os.replace`；停止、替换或新服务启动/健康检查失败时恢复旧文件并重新启动旧服务。更新期间正在运行的转发会短暂中断。

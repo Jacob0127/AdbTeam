@@ -22,10 +22,24 @@ Gitee 和 GitHub 在基线中都已经**分发**服务端 zip，但**没有为�
 
 因此，基线真实限制是“管理端必须能从磁盘读到 zip”；并不是远端 Linux 目录必须先放 zip。修复后管理端仍经 SSH 上传验证过的包，但包可以直接由管理端从公开 Gitee/GitHub 获取，服务器不需要外网、Python 更新器或预先放置的 zip。
 
+## 566bc24 初版问题的根因与修正
+
+`566bc24` 虽然加入了远端下载，但默认 `auto` 仍有两处不符合后续明确口径：
+
+- `team_admin.prepared_server_package()` 在 `auto` 下先查找管理端本机 zip，存在就直接使用，只有缺失时才访问远端。这会让管理端残留的旧包抢占 Gitee/GitHub 的最新发布。
+- `team_server_update.resolve_server_release("auto")` 只按“Gitee 先、失败才看 GitHub”的顺序返回第一个成功源，没有同时比较两端最新版本；两源版本不同时，Gitee 即使较旧也会被采用。
+
+本次修正把默认路径统一为**远端最新优先**：
+
+- GUI 与 CLI 的 `auto` 都不读取本地 zip。`auto` 同时解析 Gitee 与 GitHub 的最新可校验发布；两端均可用时按数字分段比较版本，选数值更高者，数值相同的版本固定优先 Gitee；一端失败时采用另一端。两端都失败就返回错误并保留旧服务，绝不静默回退本地。
+- 本机 zip 仅在显式选择时可用：管理端配置 `server_update_source=local`，或 CLI `--source local`。本地包仍核对四个固定文件、路径/重复条目/ZIP CRC、有效 `RELEASE` 与可选期望版本；`auto`、`gitee`、`github`、`url` 均不会读取它。
+- 显式 `gitee`、`github`、`url` 模式保留。期望版本现在对 `auto`、`gitee`、`github`、`local` 和直链模式都生效：既核对选中的远端版本，也核对下载包内的 `RELEASE`，任一项不一致即中止，不进入 SSH 更新。
+- 管理端“更新服务端”提示、本地缺失提示、README 与 CLI 帮助均明确写出“远端最新优先，本地仅显式离线”；配置清洗继续接受五个来源值并把缺失/非法值归一为 `auto`。
+
 ## 修复内容
 
-- 新增 `team_server_update.py`：解析 Gitee `release-assets`、GitHub latest Release 或带固定摘要的 Gitee/GitHub HTTPS 直链；下载到私有临时目录；核对来源、版本、大小、SHA-256、ZIP CRC、四个文件边界和 `RELEASE` 后才返回可上传包。
-- `team_admin.py`：默认 `auto` 仍优先本地 zip（兼容旧流程）；本地不存在时自动下载远端包。`gitee`、`github`、`url` 可强制远端；确认框显示来源、版本、地址和 SHA-256；支持批量/单台和部署目录流程，并在所有 SSH 工作结束后清理临时包。
+- `team_server_update.py`：`auto` 查询并比较 Gitee `release-assets` 与 GitHub latest Release 的最新可校验发布，按数值版本选择更高者，同版本优先 Gitee；单源失败采用另一源，两源全失败清晰报错。显式 `gitee`、`github`、带固定 SHA-256 的 `url` 保留；新增显式 `local` CLI。远端包下载到私有临时目录，核对来源、版本、大小、SHA-256、ZIP CRC、四个固定文件边界、`RELEASE` 与期望版本后才返回可上传包。
+- `team_admin.py`：默认 `auto` 完全忽略本地 zip，只从上述远端最新选择结果下载；只有 `server_update_source=local` 才使用本机包。`gitee`、`github`、`url` 可强制指定远端；确认框显示来源、版本、地址和 SHA-256；支持批量/单台和部署目录流程，并在所有 SSH 工作结束后清理临时包。
 - `team_config.py`：在 `admin-settings.json` 中持久化更新源、直链、SHA-256 和期望版本，并清洗非法/控制字符值。
 - `team_link.py`：校验增加重复条目、绝对路径/回溯路径、NUL、加密条目和包内版本；远端脚本增加独占锁、唯一备份名、替换前完整校验，以及失败时原子恢复旧文件和旧服务。
 - `release_manifest.py` 与 `publish_gitee_assets.py`：以后生成的 GitHub/Gitee `update.json` 都携带 `server_package` 的 URL、大小、SHA-256。
@@ -53,15 +67,16 @@ py -m PyInstaller --noconfirm --log-level WARN AdbForwardTeam.spec
 ```
 
 - 基线回归：`Ran 46 tests ... OK (skipped=1)`。
-- 最终回归：`Ran 54 tests in 13.319s ... OK (skipped=1)`。唯一跳过项是要求 `TEAM_TEST_ADB=1` 且有真实 `adb` 的 `test_real_adb`。
-- 新测试覆盖：Gitee 成功下载并用内嵌远端脚本实际替换临时服务目录；Gitee 失败回退 GitHub API 且令牌只在 API 头；Gitee 旧清单 Contents API 校验；GitHub 旧清单在 API 失败时使用固定摘要；SHA 错、截断、HTML 响应、伪 ZIP、断网均不替换运行中的旧目录；路径、重复条目和重定向边界；两个真实子进程并发更新时第二者被锁拒绝；发布清单服务端摘要；管理端无本地包的更新确认；配置清洗。原有本地 zip/默认用法测试继续通过。
+- 最终回归：`Ran 60 tests in 12.461s ... OK (skipped=1)`。唯一跳过项是要求 `TEAM_TEST_ADB=1` 且有真实 `adb` 的 `test_real_adb`。
+- 新测试覆盖：GUI `auto` 在有本地 zip 时仍下载远端；CLI `auto` 在本地 zip 存在时仍只解析远端，远端全失败时退出码 1 且不生成包；CLI `local` 可校验/导出本地包并拒绝不符的期望版本；Gitee 与 GitHub 数值版本不同时双向验证选更高者（含 `1.1.10 > 1.1.9`），同版本固定选 Gitee；任一源失败时使用另一远端源；`auto`/`gitee`/`github` 均拒绝与期望版本不符的更新源；下载包内 `RELEASE` 与清单版本不符时拒绝；显式 `gitee`、`github`、`url` 保持有效。既有远端摘要/来源/重定向边界、旧清单校验、失败不替换运行服务、并发锁、管理端更新与配置清洗测试全部保留。
 - `compileall` 通过；`pip check` 输出 `No broken requirements found.`；仓库未配置 Ruff，环境也未安装，故以编译、完整测试和 `git diff --check` 作静态检查。
-- PyInstaller 成功生成并冒烟：`AdbForwardAdmin.exe` 43,452,697 字节、`AdbForwardTeam.exe` 43,490,448 字节；两者以工作流相同的清理环境运行 `--self-test`，退出码均为 0。
+- PyInstaller 成功生成并冒烟：`AdbForwardAdmin.exe` 43,455,775 字节、`AdbForwardTeam.exe` 43,490,333 字节；两者以工作流相同的清理环境运行 `--self-test`，退出码均为 0。
 
 本机对真实公开发布源做了只读下载探测（未上传 Release、未推送 `release-assets`、未部署外部服务器）：
 
-- Gitee `update.json` 为 `1.1.35` 且没有 `server_package`；`adb-team-server.zip` 原始大小 20,785，Contents API 计算及 raw 交叉校验的 SHA-256 为 `29fb640cd4ddb9dbabb88019e08431ccac56f60ccaf9cee847c1e0a6a37a5dfb`。`py team_server_update.py --source auto` 成功识别 Gitee 并校验；带 `--output` 导出文件的摘要和大小相同，下载临时目录无残留。
-- GitHub 最新 `update.json` 也为 `1.1.35` 且没有 `server_package`；GitHub API 返回资产大小 20,503、`digest=sha256:50594acebf477e8ec7cfa715fe226a7bb429e25b13df655bc83f9c6a6dda8fda`。随后真实 CLI 探测遇到匿名 GitHub API `HTTP 403`，按设计读取公开 latest 清单并使用已核实的固定摘要，从 GitHub Release 成功下载并校验为同一大小和摘要。
+- Gitee 最新 `update.json` 为 `1.1.35` 且没有 `server_package`；`adb-team-server.zip` 原始大小 20,785，Contents API 计算及 raw 交叉校验的 SHA-256 为 `29fb640cd4ddb9dbabb88019e08431ccac56f60ccaf9cee847c1e0a6a37a5dfb`。真实 `py team_server_update.py --source gitee` 成功下载并校验，临时目录自动清理。
+- GitHub 最新 `update.json` 也为 `1.1.35` 且没有 `server_package`；GitHub API 匿名访问返回 `HTTP 403`，按设计读取公开 latest 清单并使用已核实的固定摘要，真实 `py team_server_update.py --source github` 成功下载并校验为同版本、大小 20,503、SHA-256 `50594acebf477e8ec7cfa715fe226a7bb429e25b13df655bc83f9c6a6dda8fda`。
+- 真实 `py team_server_update.py --source auto` 同时查询两源：日志显示 GitHub API 403 后回退公开清单及固定摘要，Gitee 也已取得可校验最新发布；两端都为 `1.1.35`，按确定性规则选择 Gitee 并完成下载/摘要/`RELEASE` 校验，结果为大小 20,785、SHA-256 `29fb640cd4ddb9dbabb88019e08431ccac56f60ccaf9cee847c1e0a6a37a5dfb`。显式 `--source url` 使用同一 Gitee 直链与摘要并带 `--version 1.1.35`，也成功校验。以上均只读下载公开产物，没有发布、打标签、部署或修改外部仓库。
 
 ## 未在本机验证的部分
 

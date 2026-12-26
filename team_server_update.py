@@ -50,6 +50,7 @@ SOURCE_LABELS = {
     "gitee": "Gitee release-assets",
     "github": "GitHub Release",
     "direct": "Gitee/GitHub 指定地址",
+    "local": "本地离线包（显式 local）",
 }
 
 # v1.1.35 was published before update.json recorded server_package. Keep its
@@ -82,6 +83,72 @@ def normalize_version(value):
     if not VERSION_PATTERN.fullmatch(text):
         raise ServerUpdateError("更新源版本号无效")
     return text
+
+
+def _version_key(value):
+    """Return a numeric key so 1.1.10 sorts after 1.1.9."""
+    parts = [int(part) for part in normalize_version(value).split(".")]
+    return tuple(parts + [0] * (4 - len(parts)))
+
+
+def verify_release_version(actual_version, expected_version=""):
+    """Normalize a package RELEASE value and enforce an optional expected version."""
+    actual_text = str(actual_version or "").strip()
+    if not actual_text:
+        raise ServerUpdateError("服务端包未声明 RELEASE 版本")
+    try:
+        actual = normalize_version(actual_text)
+    except ServerUpdateError:
+        raise ServerUpdateError("服务端包 RELEASE 版本号无效")
+    if str(expected_version or "").strip():
+        expected = normalize_version(expected_version)
+        if actual != expected:
+            raise ServerUpdateError(
+                "服务端包版本 %s 与期望版本 %s 不一致" % (actual, expected))
+    return actual
+
+
+def locate_local_server_package(search_dir=None):
+    """Locate an explicitly requested offline server package."""
+    root = Path(search_dir or Path.cwd()).expanduser().resolve()
+    candidates = [
+        root / SERVER_PACKAGE_NAME,
+        Path(sys.executable).resolve().parent / SERVER_PACKAGE_NAME,
+        Path(__file__).resolve().parent / "dist" / SERVER_PACKAGE_NAME,
+        root / "dist" / SERVER_PACKAGE_NAME,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def prepare_local_server_package(path=None, expected_version=""):
+    """Validate an offline package only when the caller explicitly selected local."""
+    package = Path(path).expanduser() if path else locate_local_server_package()
+    if package is None:
+        raise ServerUpdateError(
+            "显式 local 模式未找到 adb-team-server.zip；请将其放到当前目录、"
+            "dist 目录或管理端程序同目录，或改用远端更新源")
+    package = package.resolve()
+    from team_link import validate_server_package
+    try:
+        info = validate_server_package(package)
+    except (ValueError, OSError) as exc:
+        raise ServerUpdateError(str(exc) or "本地服务端压缩包校验失败")
+    version = verify_release_version(info.get("release"), expected_version)
+    result = dict(info)
+    result.update({
+        "version": version,
+        "source": "local",
+        "source_label": SOURCE_LABELS["local"],
+        "source_url": str(package),
+        "metadata_url": "",
+        "temporary_directory": "",
+    })
+    LOG.info("本地服务端包校验通过 version=%s bytes=%s sha256=%s path=%s",
+             version, result.get("size"), result.get("sha256"), str(package))
+    return package, result
 
 
 def _normalize_hash(value):
@@ -426,30 +493,57 @@ def resolve_direct_release(url, sha256, version=""):
 
 def resolve_server_release(source="auto", direct_url="", sha256="", version="",
                            opener=None, timeout=METADATA_TIMEOUT):
-    """Return a pinned source URL, version, size, and SHA-256."""
+    """Return a pinned remote release with its URL, version, size, and SHA-256."""
     source = str(source or "auto").strip().lower()
     if source == "auto":
+        gitee = None
+        github = None
+        errors = []
         try:
-            release = resolve_gitee_release(opener=opener, timeout=timeout)
-            LOG.info("使用 Gitee 服务端发布源 version=%s size=%s",
-                     release.version, release.size)
-            return release
+            gitee = resolve_gitee_release(opener=opener, timeout=timeout)
+            LOG.info("Gitee 最新可校验服务端版本 version=%s size=%s",
+                     gitee.version, gitee.size)
         except ServerUpdateError as exc:
-            LOG.warning("Gitee 服务端发布源不可用，回退 GitHub：%s", exc)
+            errors.append("Gitee：%s" % exc)
+            LOG.warning("Gitee 服务端最新发布不可用：%s", exc)
         try:
-            release = resolve_github_release(opener=opener, timeout=timeout)
-            LOG.info("使用 GitHub 服务端发布源 version=%s size=%s",
-                     release.version, release.size)
-            return release
+            github = resolve_github_release(opener=opener, timeout=timeout)
+            LOG.info("GitHub 最新可校验服务端版本 version=%s size=%s",
+                     github.version, github.size)
         except ServerUpdateError as exc:
-            raise ServerUpdateError("无法从 Gitee 或 GitHub 获取可校验的服务端更新包：%s" % exc)
-    if source == "gitee":
-        return resolve_gitee_release(opener=opener, timeout=timeout)
-    if source == "github":
-        return resolve_github_release(opener=opener, timeout=timeout)
-    if source == "url":
-        return resolve_direct_release(direct_url, sha256, version)
-    raise ServerUpdateError("未知的服务端更新源")
+            errors.append("GitHub：%s" % exc)
+            LOG.warning("GitHub 服务端最新发布不可用：%s", exc)
+        if gitee is None and github is None:
+            raise ServerUpdateError(
+                "无法从 Gitee 或 GitHub 获取可校验的服务端更新包（%s）" %
+                "；".join(errors))
+        if gitee is None:
+            release = github
+        elif github is None:
+            release = gitee
+        elif _version_key(github.version) > _version_key(gitee.version):
+            release = github
+            LOG.info("两源最新版本不同，选择数值更高的 GitHub version=%s；Gitee version=%s",
+                     github.version, gitee.version)
+        else:
+            release = gitee
+            LOG.info("两源同版本或 Gitee 数值更高，按确定性优先级选择 Gitee version=%s；GitHub version=%s",
+                     gitee.version, github.version)
+        LOG.info("使用服务端发布源 source=%s version=%s size=%s",
+                 release.source, release.version, release.size)
+    elif source == "gitee":
+        release = resolve_gitee_release(opener=opener, timeout=timeout)
+    elif source == "github":
+        release = resolve_github_release(opener=opener, timeout=timeout)
+    elif source == "url":
+        release = resolve_direct_release(direct_url, sha256, version)
+    else:
+        raise ServerUpdateError("未知的服务端更新源")
+    if str(version or "").strip() and release.version != normalize_version(version):
+        raise ServerUpdateError(
+            "更新源最新版本 %s 与期望版本 %s 不一致" %
+            (release.version, normalize_version(version)))
+    return release
 
 
 def download_server_release(release, opener=None, timeout=DOWNLOAD_TIMEOUT):
@@ -519,9 +613,7 @@ def download_server_release(release, opener=None, timeout=DOWNLOAD_TIMEOUT):
             info = validate_server_package(part)
         except (ValueError, OSError) as exc:
             raise ServerUpdateError(str(exc) or "服务端压缩包校验失败")
-        actual_version = str(info.get("release") or "")
-        if not actual_version:
-            raise ServerUpdateError("服务端包未声明 RELEASE 版本")
+        actual_version = verify_release_version(info.get("release"))
         if release.version and actual_version != release.version:
             raise ServerUpdateError(
                 "服务端包版本 %s 与更新源版本 %s 不一致" %
@@ -616,11 +708,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="从公开 Gitee/GitHub 发布源下载并校验 adb-team-server.zip；"
                     "可选择通过 SSH 更新管理端配置中的服务器。")
-    parser.add_argument("--source", choices=("auto", "gitee", "github", "url"),
-                        default="auto", help="发布源（默认 auto：Gitee 优先，GitHub 回退）")
+    parser.add_argument("--source", choices=("auto", "local", "gitee", "github", "url"),
+                        default="auto", help="发布源（默认 auto：查询 Gitee 与 GitHub 最新发布，"
+                        "选数值版本更高者，同版本 Gitee 优先；local 仅显式离线使用）")
     parser.add_argument("--url", default="", help="--source url 时使用的 Gitee/GitHub HTTPS 直链")
     parser.add_argument("--sha256", default="", help="指定直链时必须提供的 SHA-256")
-    parser.add_argument("--version", default="", help="期望版本；指定直链时可省略，下载后从包内读取")
+    parser.add_argument("--version", default="", help="期望版本；指定后核对更新源版本和包内 RELEASE")
     parser.add_argument("--output", default="", help="将已校验压缩包保存到该路径")
     parser.add_argument("--apply", action="store_true", help="通过 SSH 更新管理端配置中的服务器")
     parser.add_argument("--server", action="append", default=[], help="只更新匹配的名称或主机，可重复")
@@ -637,10 +730,14 @@ def main(argv=None):
     package = None
     info = {}
     try:
-        release = resolve_server_release(
-            args.source, direct_url=args.url, sha256=args.sha256,
-            version=args.version, timeout=args.metadata_timeout)
-        package, info = download_server_release(release, timeout=args.download_timeout)
+        if args.source == "local":
+            package, info = prepare_local_server_package(
+                expected_version=args.version)
+        else:
+            release = resolve_server_release(
+                args.source, direct_url=args.url, sha256=args.sha256,
+                version=args.version, timeout=args.metadata_timeout)
+            package, info = download_server_release(release, timeout=args.download_timeout)
         summary = {
             "ok": True, "version": info["version"], "source": info["source_label"],
             "source_url": info["source_url"], "size": info["size"],
