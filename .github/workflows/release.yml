@@ -33,7 +33,16 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python test_team.py
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "test-output.txt"
+          python test_team.py 2>&1 | Tee-Object -FilePath $log
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            $tail = (Get-Content $log | Select-Object -Last 40) -join "`n"
+            $escaped = $tail.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Output "::error title=Test failure detail::$escaped"
+            exit $exitCode
+          }
 
       - name: Build applications
         shell: pwsh
