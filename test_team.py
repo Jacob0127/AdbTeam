@@ -1110,16 +1110,18 @@ class Validation(unittest.TestCase):
                 "2.5.1", "second-new", test_service_source("2.5.1")))
             env = dict(os.environ)
             env["ADB_UPDATE_ZIP"] = str(first_zip)
+            env["PYTHONIOENCODING"] = "utf-8"
             first = subprocess.Popen(
                 [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE], cwd=root,
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace")
             try:
                 wait_until(lambda: (root / "start.enter").exists(), timeout=6)
                 env["ADB_UPDATE_ZIP"] = str(second_zip)
                 second = subprocess.run(
                     [sys.executable, "-c", team_link.REMOTE_UPDATE_PACKAGE], cwd=root,
                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, timeout=20)
+                    text=True, encoding="utf-8", errors="replace", timeout=20)
                 self.assertNotEqual(second.returncode, 0)
                 self.assertIn("已有另一个服务端更新正在进行", second.stderr)
                 stdout, stderr = first.communicate(timeout=20)
