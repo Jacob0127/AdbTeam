@@ -28,6 +28,7 @@ from team_config import (
     normalize_config, protect_secret, save_config, set_startup, unprotect_secret,
     validate_interval, validate_profile, validate_update_countdown,
 )
+from theme import BRAND_COLORS, TONES, apply_application_theme
 from version import APP_VERSION
 
 
@@ -374,24 +375,24 @@ QFrame#statusPill[tone="busy"] QLabel#stateText { color:#1d55bd; }
 QFrame#statusPill[tone="online"] QLabel#stateText { color:#0b7a57; }
 QFrame#statusPill[tone="error"] QLabel#stateText { color:#b42318; }
 QFrame#statusPill[tone="busy"] QLabel#stateDot { color:#3b82f6; }
-QFrame#statusPill[tone="online"] QLabel#stateDot { color:#10b981; }
+QFrame#statusPill[tone="online"] QLabel#stateDot { color:#0b7a57; }
 QFrame#statusPill[tone="error"] QLabel#stateDot { color:#ef4444; }
 QFrame#commandBar { background:#ffffff; border:1px solid #dfe7f1; border-radius:13px; }
 QLabel { background:transparent; border:0; }
 QLabel#brand { font-size:21px; font-weight:700; color:#ffffff; }
 QLabel#pageTitle { font-size:26px; font-weight:700; color:#12233b; }
-QLabel#pageSubtitle { font-size:12px; color:#74849a; }
+QLabel#pageSubtitle { font-size:12px; color:#5f7189; }
 QLabel#sectionTitle { font-size:12px; font-weight:700; color:#d7e5f5; }
 QLabel#boardTitle { font-size:16px; font-weight:700; color:#1c2f4a; }
-QLabel#boardInfo { font-size:12px; color:#74849a; }
+QLabel#boardInfo { font-size:12px; color:#5f7189; }
 QLabel#stripTitle { font-size:12px; font-weight:700; color:#31445f; }
-QLabel#stripText { font-size:12px; color:#687b93; }
+QLabel#stripText { font-size:12px; color:#5f7189; }
 QLabel#stateText { font-size:12px; font-weight:600; color:#64748b; }
-QLabel#stateDot { color:#94a3b8; font-size:12px; }
+QLabel#stateDot { color:#5f7189; font-size:12px; }
 QLabel#deviceDot { color:#0ea5a4; font-size:12px; }
 QLabel#commandTitle { font-size:13px; font-weight:700; color:#31445f; }
-QLabel#commandInfo { font-size:12px; color:#74849a; }
-QLabel#emptyState { font-size:13px; color:#94a3b8; }
+QLabel#commandInfo { font-size:12px; color:#5f7189; }
+QLabel#emptyState { font-size:13px; color:#5f7189; }
 QLabel#sidebarHint { font-size:12px; color:#8ba3bd; }
 QLabel#sidebarLabel { font-size:11px; color:#8ba3bd; }
 QLabel#serverName { font-weight:600; font-size:13px; color:#e2edf8; }
@@ -402,7 +403,7 @@ QLabel#serverDot[selected="true"] { color:#60a5fa; }
 QLabel#serverDot[online="true"] { color:#34d399; }
 QLabel#userName { font-size:12px; font-weight:600; color:#eaf3ff; }
 QLabel#title { font-size:17px; font-weight:700; color:#1c2f4a; }
-QLabel#small { color:#687a93; font-size:13px; }
+QLabel#small { color:#5f7189; font-size:13px; }
 QLabel#mono {
     font:14px Consolas; color:#dbe7f5; background:#0f1e33;
     border:1px solid #223b5a; border-radius:10px; padding:10px 12px;
@@ -412,15 +413,16 @@ QLabel#command {
     border:1px solid #223b5a; border-radius:10px; padding:12px 14px;
 }
 QLabel#dialogTitle { font-size:20px; font-weight:700; color:#152740; }
-QLabel#dialogText { font-size:13px; color:#6b7c92; }
+QLabel#dialogText { font-size:13px; color:#5f7189; }
 QLabel#serviceMetric { font-size:18px; font-weight:700; color:#1c2f4a; }
-QLabel#serviceMetricLabel { font-size:11px; color:#7c8ca2; }
+QLabel#serviceMetricLabel { font-size:11px; color:#5f7189; }
 QLineEdit {
     border:1px solid #d5dfec; background:#f8fafd; padding:9px 11px; border-radius:9px;
+    color:#243449;
     selection-background-color:#2563eb; selection-color:#ffffff;
 }
 QLineEdit:focus { border-color:#4c84e8; background:#ffffff; }
-QLineEdit:disabled { background:#f0f3f8; color:#95a3b6; }
+QLineEdit:disabled { background:#eef2f7; color:#53657e; }
 QCheckBox { color:#344966; spacing:7px; }
 QPushButton {
     background:#ffffff; border:1px solid #d7e1ee; border-radius:9px;
@@ -464,7 +466,7 @@ QPushButton#text:hover { background:#edf4ff; }
 QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
 QPushButton#free:disabled, QPushButton#danger:disabled, QPushButton#dangerSmall:disabled,
 QPushButton#text:disabled {
-    background:#f1f4f9; color:#a0adbf; border-color:#e4eaf2;
+    background:#eef2f7; color:#53657e; border-color:#cbd5e1;
 }
 QPushButton#choice {
     text-align:left; padding:12px 14px; font-weight:600; color:#1e5cc9;
@@ -513,7 +515,7 @@ QScrollArea#serverScroll, QScrollArea#serverScroll > QWidget, QWidget#serverHost
     background:transparent; border:none;
 }
 QFrame#sidebar QPushButton#primary:disabled {
-    background:#1b344f; color:#6f8ca9; border-color:#294766;
+    background:#1b344f; color:#93aecb; border-color:#294766;
 }
 QFrame#sidebar QPushButton#icon {
     background:#17304d; border:1px solid #2a4a6c; border-radius:8px;
@@ -534,7 +536,7 @@ QFrame#sidebar QPushButton#selectAll[checkedAll="true"] {
     background:#1f4e7f; border-color:#4d82b8; color:#ffffff;
 }
 QFrame#sidebar QPushButton#icon:disabled {
-    background:#142a44; border-color:#213c58; color:#55718f;
+    background:#142a44; border-color:#213c58; color:#7d97b5;
 }
 QFrame#sidebar QPushButton#sidebarButton {
     background:#17304d; border:1px solid #294b6c; color:#dce9f7;
@@ -620,10 +622,10 @@ class PortItemDelegate(QStyledItemDelegate):
     """把端口状态绘制成带圆点的彩色胶囊标签。"""
 
     STATUS_STYLES = {
-        "空闲": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
-        "使用中": ("#fff4e3", "#f0d3a3", "#a15c07"),
-        "我的转发": ("#eaf2ff", "#c4daf8", "#1d55bd"),
-        "外部占用": ("#f1f4f8", "#dce4ee", "#64748b"),
+        "空闲": TONES["success"],
+        "使用中": TONES["warning"],
+        "我的转发": TONES["blue"],
+        "外部占用": TONES["neutral"],
     }
 
     def paint(self, painter, option, index):
@@ -637,8 +639,8 @@ class PortItemDelegate(QStyledItemDelegate):
         widget = opt.widget
         style = widget.style() if widget is not None else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
-        background, border, foreground = self.STATUS_STYLES.get(
-            text, ("#f1f4f8", "#dce4ee", "#64748b"))
+        tone = self.STATUS_STYLES.get(text, TONES["neutral"])
+        background, border, foreground = tone.background, tone.border, tone.foreground
         font = QFont(opt.font)
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
@@ -676,6 +678,7 @@ class PortItemDelegate(QStyledItemDelegate):
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
+        apply_application_theme(QApplication.instance())
         self.setWindowTitle("ADB Team %s  ·  多人设备转发" % APP_VERSION)
         self.setWindowIcon(badge_icon())
         self.resize(1380, 840)
@@ -2795,7 +2798,7 @@ class MainWindow(QMainWindow):
                     item.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 if j != 1:
                     item.setForeground(QColor("#1e3a8a" if j == 0 else
-                                              "#203756" if value else "#9aa9bc"))
+                                              "#203756" if value else BRAND_COLORS["secondary"]))
                 if state == "mine":
                     item.setBackground(QColor("#e8f2ff"))
                 self.table.setItem(i, j, item)
@@ -2893,7 +2896,7 @@ class MainWindow(QMainWindow):
 def main():
     setup_logging()
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    apply_application_theme(app)
     app.setQuitOnLastWindowClosed(False)
     if "--self-test" in sys.argv:
         win = MainWindow(offline=True)

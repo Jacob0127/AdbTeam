@@ -16,9 +16,10 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout,
+    QApplication, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout,
 )
 from team_auto_update import DailyUpdateScheduler, normalize_countdown
+from theme import apply_application_theme
 
 
 REPOSITORY = "Jacob0127/AdbTeam"
@@ -530,6 +531,7 @@ class UpdateDialog(QDialog):
 
     def __init__(self, checker, release, parent=None, countdown=None, clock=None):
         super().__init__(parent)
+        apply_application_theme(QApplication.instance())
         self.checker = checker
         self.release = release
         self.downloaded_path = ""
@@ -547,18 +549,21 @@ class UpdateDialog(QDialog):
         self.setModal(False)
         self.resize(540, 390)
         self.setStyleSheet("""
-            QDialog { background:#f4f7fb; color:#29364d; }
-            QLabel { color:#29364d; background:transparent; }
+            QDialog { background:#f4f7fb; color:#243449; }
+            QLabel { color:#243449; background:transparent; }
             QLabel#title { font:700 22px 'Microsoft YaHei UI'; color:#1b3154; }
-            QLabel#text { font:13px 'Microsoft YaHei UI'; color:#65758b; }
+            QLabel#text { font:13px 'Microsoft YaHei UI'; color:#586b82; }
             QLabel#countdown { font:700 15px 'Microsoft YaHei UI'; color:#1e5cc9; }
             QPushButton { font:13px 'Microsoft YaHei UI'; padding:8px 13px;
-                          border:1px solid #d4deeb; border-radius:8px; background:white; }
+                          border:1px solid #d4deeb; border-radius:8px; background:white;
+                          color:#33465f; }
             QPushButton#primary { color:white; font-weight:600; border-color:#2f6fde;
                                   background:#2f6fde; }
-            QPushButton#primary:disabled { color:#e8eef7; background:#9bb6e5; }
+            QPushButton:disabled { color:#53657e; background:#eef2f7; border-color:#cbd5e1; }
+            QPushButton#primary:disabled { color:#ffffff; background:#5d7294;
+                                          border-color:#5d7294; }
             QProgressBar { min-height:16px; border:0; border-radius:8px;
-                           background:#e6edf6; text-align:center; }
+                           background:#e6edf6; color:#33465f; text-align:center; }
             QProgressBar::chunk { border-radius:8px; background:#2f6fde; }
         """)
         outer = QVBoxLayout(self)
@@ -581,6 +586,7 @@ class UpdateDialog(QDialog):
         outer.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
+        self.progress.setTextVisible(False)
         self.progress.hide()
         outer.addWidget(self.progress)
         outer.addStretch()

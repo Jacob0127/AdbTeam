@@ -3682,6 +3682,7 @@ class Integration(unittest.TestCase):
 
 from test_features import AutoUpdateTests, ReconnectTests
 from test_lightweight import LightweightOptimizationTests, PackagedAssetTests, VerificationSummaryCacheTests
+from test_theme import ThemeAccessibilityTests
 
 
 if __name__ == "__main__":

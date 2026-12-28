@@ -1,0 +1,72 @@
+{
+  "client": {
+    "path": "theme-evidence/before/light-client.png",
+    "size": [
+      1380,
+      840
+    ],
+    "viewport": [
+      355,
+      295,
+      998,
+      374
+    ],
+    "cell_dark_pixels": 1931,
+    "table_text_role": "#243449",
+    "plain_cell_rect": [
+      519,
+      339,
+      249,
+      44
+    ],
+    "plain_cell_dark_pixels": 174,
+    "plain_cell_text": "周同事"
+  },
+  "admin": {
+    "path": "theme-evidence/before/light-admin.png",
+    "size": [
+      1440,
+      860
+    ],
+    "viewport": [
+      343,
+      277,
+      1070,
+      507
+    ],
+    "cell_dark_pixels": 3469,
+    "table_text_role": "#243449",
+    "plain_cell_rect": [
+      343,
+      277,
+      140,
+      46
+    ],
+    "plain_cell_dark_pixels": 130,
+    "plain_cell_text": "192.168.10.21"
+  },
+  "login": {
+    "path": "theme-evidence/before/light-login.png",
+    "size": [
+      480,
+      440
+    ],
+    "username_dark_pixels": 109,
+    "text_role": "#243449"
+  },
+  "update": {
+    "path": "theme-evidence/before/light-update.png",
+    "size": [
+      540,
+      390
+    ],
+    "later_dark_pixels": 357,
+    "button_text_role": "#000000",
+    "progress_text_role": "#000000",
+    "progress_text_visible": true
+  },
+  "platform": "windows",
+  "color_scheme": "Light",
+  "application_window": "#f0f0f0",
+  "application_text": "#000000"
+}

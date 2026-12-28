@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "ADB Team $version：本地每日 02:00–04:00 自动检查一次，默认 60 秒可配置倒计时，可立即更新或明天再提醒；意外断联后单 QTimer 按 3/6/12/24/30/30 秒上限与 ±15% 抖动恢复原租约，服务重启后在安全边界内回原端口或重新分配。服务端状态仍按两源真实包择优；轻量化去除无 control 空 tick、改端口池为截止时间/事件唤醒、复用已验证摘要并裁剪未用 QtPdf，保留 OpenGL 后备、实时转发、校验与重连语义。完整验证与资源边界见仓库 LIGHTWEIGHT_AB.md。"
+          $notes = "ADB Team $version：修复 Windows 深色系统下父级消息框、输入对话框、自动更新按钮与进度条的 palette 失配；统一客户端、管理端、登录框和更新提示的可访问语义色，普通文字目标 4.5:1、必要图形 3:1，运行期系统主题变化会恢复品牌 palette。保留 v1.1.38 的自动更新、断联重连、轻量化与安全校验语义。完整证据见 THEME.md。"
           python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 

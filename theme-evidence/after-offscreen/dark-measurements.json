@@ -1,0 +1,72 @@
+{
+  "client": {
+    "path": "theme-evidence/after-offscreen/dark-client.png",
+    "size": [
+      1380,
+      840
+    ],
+    "viewport": [
+      355,
+      270,
+      998,
+      406
+    ],
+    "cell_dark_pixels": 1556,
+    "table_text_role": "#243449",
+    "plain_cell_rect": [
+      519,
+      314,
+      249,
+      44
+    ],
+    "plain_cell_dark_pixels": 96,
+    "plain_cell_text": "周同事"
+  },
+  "admin": {
+    "path": "theme-evidence/after-offscreen/dark-admin.png",
+    "size": [
+      1440,
+      860
+    ],
+    "viewport": [
+      343,
+      260,
+      1070,
+      527
+    ],
+    "cell_dark_pixels": 2664,
+    "table_text_role": "#243449",
+    "plain_cell_rect": [
+      343,
+      260,
+      140,
+      46
+    ],
+    "plain_cell_dark_pixels": 128,
+    "plain_cell_text": "192.168.10.21"
+  },
+  "login": {
+    "path": "theme-evidence/after-offscreen/dark-login.png",
+    "size": [
+      480,
+      440
+    ],
+    "username_dark_pixels": 160,
+    "text_role": "#243449"
+  },
+  "update": {
+    "path": "theme-evidence/after-offscreen/dark-update.png",
+    "size": [
+      540,
+      390
+    ],
+    "later_dark_pixels": 160,
+    "button_text_role": "#33465f",
+    "progress_text_role": "#33465f",
+    "progress_text_visible": false
+  },
+  "platform": "offscreen",
+  "color_scheme": "Unknown",
+  "application_window": "#edf2f8",
+  "application_text": "#243449"
+}

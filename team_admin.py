@@ -41,6 +41,7 @@ from team_config import (
     admin_settings, normalize_admin_settings, normalize_config, protect_secret,
     save_config, unprotect_secret, validate_profile,
 )
+from theme import BRAND_COLORS, TONES, apply_application_theme
 from version import APP_VERSION
 
 ROOT = Path.home() / ".adb-team"
@@ -446,14 +447,14 @@ QLabel { background:transparent; border:0; }
 QLabel#brand { font-size:21px; font-weight:700; color:#ffffff; }
 QLabel#adminTag { font-size:11px; font-weight:600; color:#7fb5f5; }
 QLabel#pageTitle { font-size:26px; font-weight:700; color:#12233b; }
-QLabel#pageSubtitle { font-size:12px; color:#74849a; }
+QLabel#pageSubtitle { font-size:12px; color:#5f7189; }
 QLabel#sectionTitle { font-size:13px; font-weight:700; color:#31445f; }
-QLabel#sidebarHint { font-size:12px; color:#7c8da3; }
-QLabel#small { color:#687a93; font-size:13px; }
+QLabel#sidebarHint { font-size:12px; color:#5f7189; }
+QLabel#small { color:#5f7189; font-size:13px; }
 QLabel#serverName { font-weight:600; font-size:13px; color:#f2f7fc; }
 QLabel#serverHost { font-size:11px; color:#90a9c4; }
 QLabel#dialogTitle { font-size:20px; font-weight:700; color:#152740; }
-QLabel#dialogText { font-size:13px; color:#6b7c92; }
+QLabel#dialogText { font-size:13px; color:#5f7189; }
 QLabel#serviceMetric { font-size:22px; font-weight:700; color:#1c2f4a; }
 QLabel#serviceMetric[tone="running"] { color:#047857; }
 QLabel#serviceMetric[tone="stopped"] { color:#475569; }
@@ -461,7 +462,7 @@ QLabel#serviceMetric[tone="error"] { color:#b91c1c; }
 QLabel#serviceMetric[tone="pending"] { color:#b45309; }
 QLabel#serviceMetric[tone="outdated"] { color:#c2410c; }
 QLabel#serviceMetric[tone="busy"] { color:#4338ca; }
-QLabel#serviceMetricLabel { font-size:11px; color:#7d8da2; }
+QLabel#serviceMetricLabel { font-size:11px; color:#5f7189; }
 QLabel#serverDot { font-size:12px; color:#6a8db2; }
 QLabel#serverDot[selected="true"] { color:#60a5fa; }
 QScrollArea { border:none; background:transparent; }
@@ -475,10 +476,11 @@ QScrollBar::handle:horizontal:hover { background:#a9bacf; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
 QLineEdit {
     border:1px solid #d5dfec; background:#f8fafd; padding:9px 11px; border-radius:9px;
+    color:#243449;
     selection-background-color:#2563eb; selection-color:#ffffff;
 }
 QLineEdit:focus { border-color:#4c84e8; background:#ffffff; }
-QLineEdit:disabled { background:#f0f3f8; color:#95a3b6; }
+QLineEdit:disabled { background:#eef2f7; color:#53657e; }
 QPlainTextEdit {
     background:#0f1e33; color:#dbe7f5; border:1px solid #223b5a;
     border-radius:12px; padding:12px; selection-background-color:#2d5f9e;
@@ -542,12 +544,12 @@ QPushButton#headerAction[tone="accent"]:hover { background:#eaf3ff; border-color
 QPushButton#headerPrimary { background:#2563eb; border:1px solid #2563eb; color:#ffffff; font-weight:700; }
 QPushButton#headerPrimary:hover { background:#1d4ed8; border-color:#1d4ed8; }
 QPushButton#headerAction:disabled, QPushButton#headerPrimary:disabled {
-    background:#f1f4f9; color:#a0adbf; border-color:#e4eaf2;
+    background:#eef2f7; color:#53657e; border-color:#cbd5e1;
 }
 QPushButton:disabled, QPushButton#primary:disabled, QPushButton#secondary:disabled,
 QPushButton#danger:disabled, QPushButton#dangerSmall:disabled, QPushButton#successSmall:disabled,
 QPushButton#neutralSmall:disabled, QPushButton#icon:disabled {
-    background:#f1f4f9; color:#a0adbf; border-color:#e4eaf2;
+    background:#eef2f7; color:#53657e; border-color:#cbd5e1;
 }
 QTableWidget {
     border:none; background:#ffffff; alternate-background-color:#fafcff; outline:none;
@@ -573,14 +575,14 @@ QHeaderView::section:hover { background:#edf4ff; color:#1d55bd; }
 QHeaderView::section:pressed { background:#e3eeff; }
 QTableCornerButton::section { background:#f7f9fc; border:none; }
 QFrame#metricBox { background:#ffffff; border:1px solid #e1e9f2; border-radius:13px; }
-QFrame#metricAccent { border:none; border-radius:2px; background:#94a3b8; }
+QFrame#metricAccent { border:none; border-radius:2px; background:#64748b; }
 QFrame#metricAccent[tone="total"] { background:#64748b; }
-QFrame#metricAccent[tone="running"] { background:#10b981; }
-QFrame#metricAccent[tone="stopped"] { background:#94a3b8; }
-QFrame#metricAccent[tone="error"] { background:#ef4444; }
-QFrame#metricAccent[tone="pending"] { background:#f59e0b; }
-QFrame#metricAccent[tone="outdated"] { background:#f97316; }
-QFrame#metricAccent[tone="busy"] { background:#6366f1; }
+QFrame#metricAccent[tone="running"] { background:#047857; }
+QFrame#metricAccent[tone="stopped"] { background:#64748b; }
+QFrame#metricAccent[tone="error"] { background:#b91c1c; }
+QFrame#metricAccent[tone="pending"] { background:#b45309; }
+QFrame#metricAccent[tone="outdated"] { background:#c2410c; }
+QFrame#metricAccent[tone="busy"] { background:#4338ca; }
 QFrame#noteBar { background:#eef4ff; border:1px solid #dbe6fa; border-radius:11px; }
 QToolTip {
     background:#11243c; color:#f2f7ff; padding:6px 8px;
@@ -689,21 +691,21 @@ class ServiceItemDelegate(QStyledItemDelegate):
     """把服务状态与服务版本绘制成带圆点的彩色胶囊标签。"""
 
     STATUS_STYLES = {
-        "运行中": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
-        "离线": ("#f1f4f8", "#dce4ee", "#64748b"),
-        "未检查": ("#f1f4f8", "#dce4ee", "#64748b"),
-        "异常": ("#fdeeee", "#f4c9c9", "#b42318"),
-        "待确认": ("#fff4e3", "#f0d3a3", "#a15c07"),
-        "未找到": ("#fff4e3", "#f0d3a3", "#a15c07"),
+        "运行中": TONES["success"],
+        "离线": TONES["neutral"],
+        "未检查": TONES["neutral"],
+        "异常": TONES["danger"],
+        "待确认": TONES["warning"],
+        "未找到": TONES["warning"],
     }
     VERSION_STYLES = {
-        "latest": ("#e7f7ef", "#b8e4d1", "#0b7a57"),
-        "update": ("#fff4e3", "#f0d3a3", "#a15c07"),
-        "ahead": ("#e8f2ff", "#c7dcf4", "#285a8c"),
-        "pending": ("#eef3fa", "#d4e0ef", "#426184"),
-        "installed_unknown": ("#e8f2ff", "#c7dcf4", "#285a8c"),
-        "unknown": ("#fdf2e8", "#f1d4b1", "#98510a"),
-        "empty": ("#f1f4f8", "#dce4ee", "#64748b"),
+        "latest": TONES["success"],
+        "update": TONES["warning"],
+        "ahead": TONES["info"],
+        "pending": TONES["pending"],
+        "installed_unknown": TONES["info"],
+        "unknown": TONES["unknown"],
+        "empty": TONES["neutral"],
     }
 
     def paint(self, painter, option, index):
@@ -719,12 +721,11 @@ class ServiceItemDelegate(QStyledItemDelegate):
         style = widget.style() if widget is not None else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
         if column == 1:
-            background, border, foreground = self.STATUS_STYLES.get(
-                text, ("#f1f4f8", "#dce4ee", "#64748b"))
+            tone = self.STATUS_STYLES.get(text, TONES["neutral"])
         else:
             kind = str(index.data(int(Qt.ItemDataRole.UserRole) + 1) or "empty")
-            background, border, foreground = self.VERSION_STYLES.get(
-                kind, self.VERSION_STYLES["empty"])
+            tone = self.VERSION_STYLES.get(kind, self.VERSION_STYLES["empty"])
+        background, border, foreground = tone.background, tone.border, tone.foreground
         font = QFont(opt.font)
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
@@ -924,6 +925,7 @@ class RemoteDirectoryDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
+        apply_application_theme(QApplication.instance())
         self.setWindowTitle("ADB Team %s  ·  服务管理控制台（管理员专用）" % APP_VERSION)
         self.setWindowIcon(badge_icon())
         self.resize(1440, 860)
@@ -2161,7 +2163,7 @@ class MainWindow(QMainWindow):
                 item.setToolTip(text)
                 if column == 1:
                     item.setForeground(QColor("#168269" if lease.get("online", True)
-                                              else "#7b899d"))
+                                              else BRAND_COLORS["secondary"]))
                 table.setItem(row_index, column, item)
             action = button("查看", lambda _, item=lease: show_lease(item),
                             "ghostSmall")
@@ -2264,7 +2266,7 @@ def test_service_snapshot(profile, status_error=False):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    apply_application_theme(app)
     app.setQuitOnLastWindowClosed(False)
     if "--self-test" in sys.argv:
         win = MainWindow(offline=True)

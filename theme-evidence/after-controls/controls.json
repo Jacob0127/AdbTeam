@@ -1,0 +1,446 @@
+{
+  "client-menu": {
+    "palette": {
+      "active": {
+        "window": "#ffffff",
+        "windowText": "#243449",
+        "base": "#ffffff",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#ffffff",
+        "windowText": "#243449",
+        "base": "#ffffff",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/client-menu.png",
+      "size": [
+        142,
+        136
+      ],
+      "top": [
+        [
+          "#ffffff",
+          16802
+        ],
+        [
+          "#dbe4f0",
+          552
+        ],
+        [
+          "#243449",
+          477
+        ],
+        [
+          "#dea06b",
+          133
+        ],
+        [
+          "#aaaaaa",
+          123
+        ],
+        [
+          "#ffffc7",
+          111
+        ],
+        [
+          "#76c1ff",
+          106
+        ],
+        [
+          "#4fa0e3",
+          105
+        ],
+        [
+          "#bdffff",
+          93
+        ],
+        [
+          "#deffff",
+          76
+        ]
+      ],
+      "dark": 744,
+      "light": 16876
+    }
+  },
+  "client-message": {
+    "palette": {
+      "active": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#f8fafd",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#eef2f7",
+        "text": "#243449",
+        "button": "#eef2f7",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/client-message.png",
+      "size": [
+        173,
+        133
+      ],
+      "top": [
+        [
+          "#edf2f8",
+          16284
+        ],
+        [
+          "#ffffff",
+          3251
+        ],
+        [
+          "#243449",
+          679
+        ],
+        [
+          "#d7e1ee",
+          242
+        ],
+        [
+          "#edb888",
+          149
+        ],
+        [
+          "#247ac2",
+          140
+        ],
+        [
+          "#33465f",
+          126
+        ],
+        [
+          "#edf2dd",
+          120
+        ],
+        [
+          "#6fb8f8",
+          119
+        ],
+        [
+          "#cf9969",
+          114
+        ]
+      ],
+      "dark": 1241,
+      "light": 19710
+    }
+  },
+  "client-input": {
+    "palette": {
+      "active": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#f8fafd",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#eef2f7",
+        "text": "#243449",
+        "button": "#eef2f7",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/client-input.png",
+      "size": [
+        200,
+        122
+      ],
+      "top": [
+        [
+          "#edf2f8",
+          13188
+        ],
+        [
+          "#ffffff",
+          8145
+        ],
+        [
+          "#2563eb",
+          921
+        ],
+        [
+          "#4c84e8",
+          360
+        ],
+        [
+          "#d7e1ee",
+          242
+        ],
+        [
+          "#33465f",
+          126
+        ],
+        [
+          "#243449",
+          97
+        ],
+        [
+          "#7763eb",
+          36
+        ],
+        [
+          "#2563ee",
+          36
+        ],
+        [
+          "#9be7ff",
+          35
+        ]
+      ],
+      "dark": 386,
+      "light": 21569
+    }
+  },
+  "admin-menu": {
+    "palette": {
+      "active": {
+        "window": "#ffffff",
+        "windowText": "#243449",
+        "base": "#ffffff",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#ffffff",
+        "windowText": "#243449",
+        "base": "#ffffff",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/admin-menu.png",
+      "size": [
+        142,
+        136
+      ],
+      "top": [
+        [
+          "#ffffff",
+          16802
+        ],
+        [
+          "#dbe4f0",
+          552
+        ],
+        [
+          "#243449",
+          477
+        ],
+        [
+          "#dea06b",
+          133
+        ],
+        [
+          "#aaaaaa",
+          123
+        ],
+        [
+          "#ffffc7",
+          111
+        ],
+        [
+          "#76c1ff",
+          106
+        ],
+        [
+          "#4fa0e3",
+          105
+        ],
+        [
+          "#bdffff",
+          93
+        ],
+        [
+          "#deffff",
+          76
+        ]
+      ],
+      "dark": 744,
+      "light": 16876
+    }
+  },
+  "admin-message": {
+    "palette": {
+      "active": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#f8fafd",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#eef2f7",
+        "text": "#243449",
+        "button": "#eef2f7",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/admin-message.png",
+      "size": [
+        173,
+        133
+      ],
+      "top": [
+        [
+          "#edf2f8",
+          16284
+        ],
+        [
+          "#ffffff",
+          3251
+        ],
+        [
+          "#243449",
+          679
+        ],
+        [
+          "#d7e1ee",
+          242
+        ],
+        [
+          "#edb888",
+          149
+        ],
+        [
+          "#247ac2",
+          140
+        ],
+        [
+          "#33465f",
+          126
+        ],
+        [
+          "#edf2dd",
+          120
+        ],
+        [
+          "#6fb8f8",
+          119
+        ],
+        [
+          "#cf9969",
+          114
+        ]
+      ],
+      "dark": 1241,
+      "light": 19710
+    }
+  },
+  "admin-input": {
+    "palette": {
+      "active": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#f8fafd",
+        "text": "#243449",
+        "button": "#ffffff",
+        "buttonText": "#243449"
+      },
+      "disabled": {
+        "window": "#edf2f8",
+        "windowText": "#243449",
+        "base": "#eef2f7",
+        "text": "#243449",
+        "button": "#eef2f7",
+        "buttonText": "#243449"
+      }
+    },
+    "image": {
+      "path": "theme-evidence/after-controls/admin-input.png",
+      "size": [
+        200,
+        122
+      ],
+      "top": [
+        [
+          "#edf2f8",
+          13188
+        ],
+        [
+          "#ffffff",
+          8145
+        ],
+        [
+          "#2563eb",
+          921
+        ],
+        [
+          "#4c84e8",
+          360
+        ],
+        [
+          "#d7e1ee",
+          242
+        ],
+        [
+          "#33465f",
+          126
+        ],
+        [
+          "#243449",
+          97
+        ],
+        [
+          "#7763eb",
+          36
+        ],
+        [
+          "#2563ee",
+          36
+        ],
+        [
+          "#9be7ff",
+          35
+        ]
+      ],
+      "dark": 386,
+      "light": 21569
+    }
+  },
+  "application": {
+    "active": {
+      "window": "#edf2f8",
+      "windowText": "#243449",
+      "base": "#f8fafd",
+      "text": "#243449",
+      "button": "#ffffff",
+      "buttonText": "#33465f"
+    },
+    "disabled": {
+      "window": "#edf2f8",
+      "windowText": "#53657e",
+      "base": "#eef2f7",
+      "text": "#53657e",
+      "button": "#eef2f7",
+      "buttonText": "#53657e"
+    }
+  }
+}

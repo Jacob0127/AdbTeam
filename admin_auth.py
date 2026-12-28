@@ -10,10 +10,11 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QVBoxLayout,
 )
 
+from theme import apply_application_theme
 from team_config import protect_secret, unprotect_secret
 
 
@@ -226,12 +227,13 @@ QDialog {background:#edf2f8;}
 QWidget {font:13px 'Microsoft YaHei UI';color:#243449;}
 QFrame#card {background:#ffffff;border:1px solid #dfe7f1;border-radius:16px;}
 QLabel#title {font-size:24px;font-weight:700;color:#12233b;}
-QLabel#subtitle {font-size:12px;color:#74849a;}
+QLabel#subtitle {font-size:12px;color:#5f7189;}
 QLabel#error {font-size:12px;color:#b42318;}
 QLabel#field {font-size:12px;font-weight:600;color:#4a5f7a;}
 QLineEdit {border:1px solid #d5dfec;background:#f8fafd;padding:10px 11px;
-           border-radius:9px;selection-background-color:#2563eb;selection-color:#ffffff;}
+           color:#243449;border-radius:9px;selection-background-color:#2563eb;selection-color:#ffffff;}
 QLineEdit:focus {border-color:#4c84e8;background:#ffffff;}
+QLineEdit:disabled {background:#eef2f7;color:#53657e;}
 QCheckBox {color:#3d526e;spacing:7px;}
 QPushButton {background:#ffffff;border:1px solid #d7e1ee;border-radius:9px;
              padding:9px 15px;color:#33465f;font-weight:600;}
@@ -241,6 +243,7 @@ QPushButton#primary {background:#2563eb;border-color:#2563eb;
 QPushButton#primary:hover {background:#1d4ed8;border-color:#1d4ed8;}
 QPushButton#quiet {background:#f5f8fc;color:#64748b;border-color:#e2e9f2;}
 QPushButton#quiet:hover {background:#eaf2fb;color:#3d526e;}
+QPushButton:disabled {background:#eef2f7;color:#53657e;border-color:#cbd5e1;}
 """
 
 
@@ -254,6 +257,7 @@ def _label(text, kind):
 class SetupDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        apply_application_theme(QApplication.instance())
         self.setWindowTitle("初始化管理员控制台")
         self.setFixedSize(500, 440)
         self.setStyleSheet(STYLE)
@@ -317,6 +321,7 @@ class SetupDialog(QDialog):
 class LoginDialog(QDialog):
     def __init__(self, account_name, parent=None):
         super().__init__(parent)
+        apply_application_theme(QApplication.instance())
         self.setWindowTitle("ADB Team 管理员登录")
         self.setFixedSize(480, 440)
         self.setStyleSheet(STYLE)
