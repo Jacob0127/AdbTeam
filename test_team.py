@@ -350,7 +350,7 @@ class Validation(unittest.TestCase):
         import team_update
         with self.assertRaises(team_update.UpdateError):
             team_update.normalize_manifest({
-                "version": "2.0.0", "assets": {
+                "version": "2.0.0", "notes": "security update notes", "assets": {
                     "AdbForwardTeam.exe": {
                         "url": "https://evil.example/update.exe",
                         "sha256": "0" * 64, "size": 1,
@@ -442,6 +442,7 @@ class Validation(unittest.TestCase):
                   "size": len(data)} for url, data in zip(part_urls, part_payloads)]
         manifest = team_update.normalize_manifest({
             "version": "2.0.0",
+            "notes": "archive update notes",
             "assets": {
                 "AdbForwardTeam.exe": {
                     "sha256": hashlib.sha256(executable).hexdigest(),
@@ -1706,6 +1707,7 @@ class Validation(unittest.TestCase):
         import tempfile
         from pathlib import Path
         import release_manifest
+        import release_notes
 
         with tempfile.TemporaryDirectory() as folder:
             dist = Path(folder)
@@ -1715,21 +1717,23 @@ class Validation(unittest.TestCase):
             for name, payload in payloads.items():
                 (dist / name).write_bytes(payload)
             output = release_manifest.build_manifest(
-                "owner/repo", "v2.4.0", "2.4.0", dist)
+                "owner/repo", "v1.1.40", "1.1.40", dist)
             manifest = json.loads(output.read_text(encoding="utf8"))
             record = manifest["server_package"]
             self.assertEqual(record["size"], len(payloads["adb-team-server.zip"]))
             self.assertEqual(record["sha256"], hashlib.sha256(
                 payloads["adb-team-server.zip"]).hexdigest())
             self.assertEqual(record["url"],
-                             "https://github.com/owner/repo/releases/download/v2.4.0/"
+                             "https://github.com/owner/repo/releases/download/v1.1.40/"
                              "adb-team-server.zip")
+            self.assertEqual(manifest["notes"],
+                             release_notes.require_update_notes("1.1.40"))
             gitee_dir = Path(folder) / "gitee"
             gitee_dir.mkdir()
             for name, payload in payloads.items():
                 (gitee_dir / name).write_bytes(payload)
             gitee_output = release_manifest.build_manifest(
-                "owner/repo", "v2.4.0", "2.4.0", gitee_dir,
+                "owner/repo", "v1.1.40", "1.1.40", gitee_dir,
                 asset_base_url="https://gitee.com/jacob0127/AdbTeam/raw/release-assets")
             gitee_record = json.loads(gitee_output.read_text(
                 encoding="utf8"))["server_package"]
@@ -1805,7 +1809,7 @@ class Validation(unittest.TestCase):
         import team_update
         with self.assertRaises(team_update.UpdateError):
             team_update.normalize_manifest({
-                "version": "2.0.0", "assets": {
+                "version": "2.0.0", "notes": "invalid hash regression", "assets": {
                     "AdbForwardTeam.exe": {
                         "url": "https://github.com/%s/releases/download/v2/%s" %
                                (team_update.REPOSITORY, "AdbForwardTeam.exe"),
@@ -1917,53 +1921,6 @@ class Validation(unittest.TestCase):
             window.close()
             window.deleteLater()
             app.processEvents()
-
-    def test_profile_dialog_enter_saves(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit
-        import team_client
-
-        app = QApplication.instance() or QApplication([])
-        original_exec = QDialog.exec
-        original_validate = team_client.validate_profile
-        window = None
-        try:
-            profile = {
-                "name": "", "host": "127.0.0.1", "ssh_user": "tester",
-                "ssh_port": 22, "api_port": 8000, "password": "secret",
-                "adb": "adb", "service_dir": "", "save_credentials": False,
-            }
-            window = team_client.MainWindow(offline=True)
-            team_client.validate_profile = lambda data: dict(data)
-
-            def press_enter_then_reject(dialog):
-                host = next(
-                    field for field in dialog.findChildren(QLineEdit)
-                    if field.text() == profile["host"]
-                )
-                host.returnPressed.emit()
-                if dialog.result() != 1:
-                    dialog.reject()
-                return dialog.result()
-
-            QDialog.exec = press_enter_then_reject
-            data = window.profile_dialog(profile, "新增服务器连接")
-
-            self.assertIsNotNone(data)
-            self.assertEqual(data["host"], profile["host"])
-        finally:
-            QDialog.exec = original_exec
-            team_client.validate_profile = original_validate
-            if window is not None:
-                window.closing = True
-                window.close()
-                window.deleteLater()
-                app.processEvents()
-            if window is not None:
-                window.closing = True
-                window.close()
-                window.deleteLater()
-                app.processEvents()
 
     def test_remote_directory_expands_home(self):
         self.assertEqual(remote_directory(None), '"$HOME"/adb-team')
@@ -2170,14 +2127,16 @@ class Validation(unittest.TestCase):
             self.assertFalse(minus.isEnabled())
 
             edited = dict(window.cfg["servers"][1], name="other-renamed")
-            team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(edited)
+            team_client.MainWindow.profile_dialog = (
+                lambda self, profile, title, handler=None: handler(dict(edited)))
             window.edit_profile(1)
             self.assertEqual(window.cfg["servers"][1]["name"], "other-renamed")
 
             active_before_add = window.cfg["active"]
-            team_client.MainWindow.profile_dialog = lambda self, profile, title: dict(
-                profile, name="added", host="127.0.0.9", ssh_user="new",
-                password="new-password")
+            team_client.MainWindow.profile_dialog = (
+                lambda self, profile, title, handler=None: handler(dict(
+                    profile, name="added", host="127.0.0.9", ssh_user="new",
+                    password="new-password")))
             window.pending_login = True
             window.new_profile()
             self.assertEqual(window.cfg["active"], active_before_add)
@@ -2348,6 +2307,7 @@ class Validation(unittest.TestCase):
                 "detail": "HTTP 管理接口正常", "release": "1.1.28",
                 "autostart": False, "leases": [], "log": "", "operation": ""}
             window = team_admin.MainWindow(offline=True)
+            window.offline = False
             window.cfg["servers"] = [
                 {"name": "one", "host": "127.0.0.1", "ssh_user": "u1",
                  "ssh_port": 22, "api_port": 8000, "password": "p1"},
@@ -2375,9 +2335,11 @@ class Validation(unittest.TestCase):
             self.assertEqual(window.service_table.item(1, 2).text(), "v1.1.28 · 最新")
             self.assertEqual(window.service_metrics["outdated"].text(), "1")
             old_state = dict(window.service_states[0])
-            team_admin.MainWindow.profile_dialog = lambda self, profile, title: {
-                "name": "three", "host": "127.0.0.3", "ssh_user": "u3",
-                "ssh_port": 22, "api_port": 8000, "password": "p3"}
+            team_admin.MainWindow.profile_dialog = (
+                lambda self, profile, title, handler=None: handler({
+                    "name": "three", "host": "127.0.0.3", "ssh_user": "u3",
+                    "ssh_port": 22, "api_port": 8000, "password": "p3",
+                    "save_credentials": False}))
             window.add_profile()
             self.assertEqual(len(window.cfg["servers"]), 3)
             self.assertEqual(window.service_states[0], old_state)
@@ -3311,9 +3273,12 @@ class Validation(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         original_dialog = team_admin.MainWindow.profile_dialog
+        original_save = team_admin.save_config
         window = None
         try:
+            team_admin.save_config = lambda *args, **kwargs: None
             window = team_admin.MainWindow(offline=True)
+            window.offline = False
             window.cfg["servers"] = [
                 {"name": "one", "host": "127.0.0.1", "ssh_user": "u1",
                  "ssh_port": 22, "api_port": 8000, "service_dir": "~/adb-team"},
@@ -3329,19 +3294,22 @@ class Validation(unittest.TestCase):
             window.refresh_profiles()
             renamed = dict(window.cfg["servers"][0], name="one-renamed")
             team_admin.MainWindow.profile_dialog = (
-                lambda self, profile, title: dict(renamed))
+                lambda self, profile, title, handler=None: handler(dict(
+                    renamed, save_credentials=False)))
             window.edit_profile(0)
             self.assertIn(0, window.service_states)
             self.assertIn(1, window.service_states)
 
             changed = dict(renamed, host="127.0.0.9")
             team_admin.MainWindow.profile_dialog = (
-                lambda self, profile, title: dict(changed))
+                lambda self, profile, title, handler=None: handler(dict(
+                    changed, save_credentials=False)))
             window.edit_profile(0)
             self.assertNotIn(0, window.service_states)
             self.assertIn(1, window.service_states)
         finally:
             team_admin.MainWindow.profile_dialog = original_dialog
+            team_admin.save_config = original_save
             if window is not None:
                 window.closing = True
                 window.hide()
@@ -3682,6 +3650,8 @@ class Integration(unittest.TestCase):
 
 from test_features import AutoUpdateTests, ReconnectTests
 from test_lightweight import LightweightOptimizationTests, PackagedAssetTests, VerificationSummaryCacheTests
+from test_profile_configuration import ServerConfigurationQtTests
+from test_release_notes import ReleaseNotesGateTests
 from test_theme import ThemeAccessibilityTests
 
 

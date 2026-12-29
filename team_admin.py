@@ -6,6 +6,7 @@
 - 并行检查、开启、关闭所有服务器上的 ADB Team 服务。
 """
 import dataclasses
+import copy
 import sys
 import threading
 import time
@@ -30,6 +31,7 @@ from team_link import (
     remote_autostart, service_status, update_server_package, validate_server_package,
 )
 from team_update import UpdateCoordinator, UpdateChecker, UpdateDialog, launch_installer
+from server_profile_dialog import ServerProfileDialog
 from team_server_update import (
     DEFAULT_STATUS_CACHE_TTL, SOURCE_LABELS, RemoteServerStatus,
     RemoteServerStatusCache, ServerUpdateError, cleanup_server_package,
@@ -455,6 +457,8 @@ QLabel#serverName { font-weight:600; font-size:13px; color:#f2f7fc; }
 QLabel#serverHost { font-size:11px; color:#90a9c4; }
 QLabel#dialogTitle { font-size:20px; font-weight:700; color:#152740; }
 QLabel#dialogText { font-size:13px; color:#5f7189; }
+QLabel#dialogError { font-size:13px; color:#b42318; background:#fff1f0;
+                     border:1px solid #f5b5ad; border-radius:8px; padding:8px 10px; }
 QLabel#serviceMetric { font-size:22px; font-weight:700; color:#1c2f4a; }
 QLabel#serviceMetric[tone="running"] { color:#047857; }
 QLabel#serviceMetric[tone="stopped"] { color:#475569; }
@@ -1283,12 +1287,24 @@ class MainWindow(QMainWindow):
     def profile_text(profile):
         return profile.get("name") or profile.get("host") or "新服务器"
 
-    def profile_dialog(self, profile=None, title="服务器连接"):
+    def profile_dialog(self, profile=None, title="服务器连接", handler=None):
+        if handler is None:
+            raise TypeError("服务器配置对话框必须提供保存处理函数")
         profile = dict(profile or default_profile())
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
+        hidden = copy.deepcopy(profile)
+
+        def validated_and_protected(values, save_credentials):
+            candidate = dict(hidden)
+            candidate.update(values)
+            data = validate_profile(candidate)
+            data["name"] = data["name"] or data["host"]
+            data["save_credentials"] = bool(save_credentials)
+            if save_credentials:
+                data["password"] = protect_secret(data["password"])
+            return handler(data)
+
+        dialog = ServerProfileDialog(self, title, STYLE, validated_and_protected)
         dialog.resize(520, 580)
-        dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
         outer.setContentsMargins(26, 22, 26, 20)
         outer.setSpacing(14)
@@ -1344,60 +1360,65 @@ class MainWindow(QMainWindow):
                 auto_host["value"] = value
 
         inputs["host"].textEdited.connect(host_changed)
+        outer.addWidget(dialog.error_label)
         footer = QHBoxLayout()
         footer.addStretch()
-        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
-        footer.addWidget(button("保存", lambda: dialog.done(1), "primary"))
+        cancel = button("取消", dialog.reject, "ghostSmall")
+        save = button("保存", dialog.submit, "primary")
+        footer.addWidget(cancel)
+        footer.addWidget(save)
         outer.addLayout(footer)
-        if dialog.exec() != 1:
+        dialog.bind(inputs, save_box, save, cancel)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
-        data = {key: edit.text() for key, edit in inputs.items()}
-        try:
-            data = validate_profile(data)
-        except ValueError as exc:
-            self.confirm("输入内容有误", str(exc))
-            return None
-        data["name"] = data["name"] or data["host"]
-        data["save_credentials"] = save_box.isChecked()
-        if save_box.isChecked():
-            data["password"] = protect_secret(data["password"])
-        return data
+        return dialog.saved_data
+
+    def persist_profile_config(self, config):
+        if self.offline:
+            raise OSError("当前为离线模式，未写入服务器配置")
+        save_config(config, ADMIN_CONFIG)
+        self.cfg = config
 
     def add_profile(self):
-        data = self.profile_dialog(default_profile(), "新增服务器")
-        if data is None:
-            return
-        self.cfg["servers"].append(data)
-        new_index = len(self.cfg["servers"]) - 1
-        self.save()
-        self.service_states.pop(new_index, None)
-        self.refresh_profiles()
-        self.render_service_table()
-        self.render_service_metrics()
-        self.queue_service_check([new_index])
+        def persist(data):
+            updated = copy.deepcopy(self.cfg)
+            updated["servers"].append(data)
+            self.persist_profile_config(updated)
+            new_index = len(updated["servers"]) - 1
+            self.service_states.pop(new_index, None)
+            self.refresh_profiles()
+            self.render_service_table()
+            self.render_service_metrics()
+            self.queue_service_check([new_index])
+            return data
+
+        self.profile_dialog(default_profile(), "新增服务器", persist)
 
     def edit_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
             return
         original = dict(self.cfg["servers"][index])
-        data = self.profile_dialog(original, "编辑服务器")
-        if data is None:
-            return
-        connection_changed = any(
-            str(data.get(key) or "") != str(original.get(key) or "")
-            for key in ("host", "ssh_user", "ssh_port", "api_port",
-                        "service_dir", "key"))
-        if (str(data.get("host")) != str(original.get("host")) or
-                str(data.get("ssh_port")) != str(original.get("ssh_port"))):
-            data["fingerprint"] = ""
-        self.cfg["servers"][index] = data
-        self.save()
-        if connection_changed:
-            self.service_states.pop(index, None)
-            self.job_results.pop(index, None)
-            self.render_service_table()
-            self.render_service_metrics()
-        self.refresh_profiles()
+
+        def persist(data):
+            connection_changed = any(
+                str(data.get(key) or "") != str(original.get(key) or "")
+                for key in ("host", "ssh_user", "ssh_port", "api_port",
+                            "service_dir", "key"))
+            if (str(data.get("host")) != str(original.get("host")) or
+                    str(data.get("ssh_port")) != str(original.get("ssh_port"))):
+                data["fingerprint"] = ""
+            updated = copy.deepcopy(self.cfg)
+            updated["servers"][index] = data
+            self.persist_profile_config(updated)
+            if connection_changed:
+                self.service_states.pop(index, None)
+                self.job_results.pop(index, None)
+                self.render_service_table()
+                self.render_service_metrics()
+            self.refresh_profiles()
+            return data
+
+        self.profile_dialog(original, "编辑服务器", persist)
 
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):

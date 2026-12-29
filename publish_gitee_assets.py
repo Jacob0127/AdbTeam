@@ -9,6 +9,8 @@ import zipfile
 from pathlib import Path
 
 import release_manifest
+import release_notes
+from version import APP_VERSION
 
 
 GITEE_REPOSITORY = "jacob0127/AdbTeam"
@@ -28,6 +30,11 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def required_update_notes(version, supplied=None):
+    """Resolve the single versioned note that Gitee must publish verbatim."""
+    return release_notes.require_supplied_notes(version, supplied)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
@@ -35,8 +42,16 @@ def main():
     parser.add_argument("--remote", default=DEFAULT_REMOTE)
     parser.add_argument("--asset-base-url", default=DEFAULT_ASSET_BASE)
     parser.add_argument("--chunk-size", type=int, default=10 * 1024 * 1024)
-    parser.add_argument("--notes", default="")
+    parser.add_argument("--notes", default=None)
     args = parser.parse_args()
+    try:
+        version = release_notes.normalize_version(args.version)
+        if version != release_notes.normalize_version(APP_VERSION):
+            parser.error(
+                "--version %s 与当前程序构建版本 %s 不一致" % (version, APP_VERSION))
+        notes = required_update_notes(version, args.notes)
+    except release_notes.ReleaseNotesError as exc:
+        parser.error(str(exc))
     dist = Path(args.dist).resolve()
     executables = [dist / name for name in release_manifest.ASSETS]
     server_zip = dist / "adb-team-server.zip"
@@ -86,7 +101,7 @@ def main():
                 "parts": parts,
             }
         shutil.copy2(server_zip, work / server_zip.name)
-        manifest = {"version": args.version, "notes": args.notes.strip(),
+        manifest = {"version": version, "notes": notes,
                     "assets": manifest_assets,
                     "server_package": release_manifest.asset_record_at(
                         args.asset_base_url, server_zip)}

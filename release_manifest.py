@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
+import release_notes
+from version import APP_VERSION
+
 
 ASSETS = ("AdbForwardTeam.exe", "AdbForwardAdmin.exe")
 SERVER_PACKAGE = "adb-team-server.zip"
@@ -38,8 +41,14 @@ def asset_record_at(base_url, path):
     }
 
 
-def build_manifest(repository, tag, version, dist, notes="", asset_base_url="",
+def build_manifest(repository, tag, version, dist, notes=None, asset_base_url="",
                    output=""):
+    version = release_notes.normalize_version(version)
+    tag_version = release_notes.normalize_version(tag)
+    if tag_version != version:
+        raise release_notes.ReleaseNotesError(
+            "发布标签 %s 与清单版本 %s 不一致" % (tag, version))
+    notes = release_notes.require_supplied_notes(version, notes)
     dist = Path(dist)
     missing = [name for name in ASSETS + (SERVER_PACKAGE,)
                if not (dist / name).is_file()]
@@ -52,7 +61,7 @@ def build_manifest(repository, tag, version, dist, notes="", asset_base_url="",
     }
     manifest = {
         "version": version,
-        "notes": notes.strip(),
+        "notes": notes,
         "assets": assets,
         "server_package": (
             asset_record_at(asset_base_url, dist / SERVER_PACKAGE) if asset_base_url else
@@ -70,7 +79,7 @@ def main():
     parser.add_argument("--tag", default=os.getenv("GITHUB_REF_NAME", ""))
     parser.add_argument("--version", required=True)
     parser.add_argument("--dist", default="dist")
-    parser.add_argument("--notes", default=os.getenv("RELEASE_NOTES", ""))
+    parser.add_argument("--notes", default=os.getenv("RELEASE_NOTES") or None)
     parser.add_argument("--asset-base-url", default="")
     parser.add_argument("--output", default="")
     args = parser.parse_args()
@@ -78,8 +87,15 @@ def main():
         parser.error("--repository 必须是 owner/repository")
     if not args.tag:
         parser.error("--tag 不能为空")
-    path = build_manifest(args.repository, args.tag, args.version,
-                          args.dist, args.notes, args.asset_base_url, args.output)
+    try:
+        version = release_notes.normalize_version(args.version)
+        if version != release_notes.normalize_version(APP_VERSION):
+            parser.error(
+                "--version %s 与当前程序构建版本 %s 不一致" % (version, APP_VERSION))
+        path = build_manifest(args.repository, args.tag, args.version,
+                              args.dist, args.notes, args.asset_base_url, args.output)
+    except release_notes.ReleaseNotesError as exc:
+        parser.error(str(exc))
     print(path)
 
 

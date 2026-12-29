@@ -258,8 +258,11 @@ class LightweightOptimizationTests(unittest.TestCase):
         original = pool.sweep
 
         def notify():
+            # Signal after the real sweep completes. Setting the event first
+            # lets the test observe the half-finished listeners on a busy host.
+            result = original()
             swept.set()
-            return original()
+            return result
 
         pool.sweep = notify
         pool.start()

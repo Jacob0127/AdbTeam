@@ -80,7 +80,9 @@ def normalize_manifest(data):
         raise UpdateError("更新清单中的版本号无效")
     notes = str(data.get("notes") or "").strip()
     if len(notes) > 20000:
-        notes = notes[:20000]
+        raise UpdateError("更新清单中的用户更新说明过长")
+    if not notes:
+        raise UpdateError("更新清单缺少用户更新说明")
     raw_assets = data.get("assets")
     if not isinstance(raw_assets, dict):
         raise UpdateError("更新清单缺少程序文件")
@@ -144,7 +146,7 @@ def normalize_manifest(data):
                           archive_sha256=archive_digest,
                           archive_size=archive_size)
         assets[expected_name] = record
-    return {"version": version, "notes": notes or "包含稳定性与体验改进。",
+    return {"version": version, "notes": notes,
             "assets": assets}
 
 
@@ -572,7 +574,7 @@ class UpdateDialog(QDialog):
         title = QLabel("发现新版本 %s" % release["version"])
         title.setObjectName("title")
         outer.addWidget(title)
-        notes = QLabel(release.get("notes") or "包含稳定性与体验改进。")
+        notes = QLabel(release["notes"])
         notes.setObjectName("text")
         notes.setWordWrap(True)
         outer.addWidget(notes)

@@ -268,22 +268,34 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 
 ### 发布流程
 
-1. 修改 `version.py` 中的 `APP_VERSION`。
+1. 修改 `version.py` 中的 `APP_VERSION`，并在 `release_notes.json` 用相同的版本键写入清晰、面向用户的更新说明。没有该版本说明时，发布流程必须中止，不能填入通用占位文字。
 2. 提交代码。
 3. 创建与版本一致的标签并推送：
 
 ```text
-git tag v1.1.39
-git push origin v1.1.39
+git tag v1.1.40
+git push origin v1.1.40
 ```
 
-GitHub Actions 会自动运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。`release_manifest.py` 会把 `adb-team-server.zip` 的地址、大小和 SHA-256 写入 `server_package`，供管理端直接校验下载。
+GitHub Actions 会先核对标签、`APP_VERSION` 和该版本的必填更新说明，再运行测试、构建两个 EXE 和服务端压缩包、生成 `update.json` 并创建 Release。`release_notes.json` 是更新说明的唯一来源：`release_manifest.py` 把原文写入 `update.json` 的 `notes`，`gh release create --notes` 把同一原文写入 GitHub Release 描述，旧版程序更新弹窗读取并显示 `notes`。`release_manifest.py` 还会把 `adb-team-server.zip` 的地址、大小和 SHA-256 写入 `server_package`，供管理端直接校验下载。
 
 构建完成后，把同一版本同步到 Gitee 更新分支；`publish_gitee_assets.py` 同样会写入服务端包校验信息：
 
 ```powershell
-python publish_gitee_assets.py --version 1.1.39 --dist dist
+python publish_gitee_assets.py --version 1.1.40 --dist dist
 ```
+
+`publish_gitee_assets.py` 在创建临时仓库、分片或推送之前从同一个 `release_notes.json` 读取该版本原文并写入 Gitee `release-assets` 上的 `update.json`；缺少说明、占位说明，或 `--notes` 与仓库元数据不一致都会失败。程序端的 `team_update.normalize_manifest()` 也拒绝空 `notes` 和超长说明，不再用“包含稳定性与体验改进”兜底，因此任一发布通道都不能弹出缺少明确内容的更新提示。发布者为新版本补写更新说明是每条发布分支的必需步骤；只改 `version.py`、只打标签或手工跳过脚本均不能通过门禁。
+
+发布后还必须核验实际对外内容，不能只检查本地构建文件。GitHub Actions 在 `gh release create` 之后读取该 Release 的实际描述与附件 `update.json`，再用 `verify_release_notes.py` 核对版本、原文和发布状态。Gitee 推送完成后，交付前执行同一核验器读取实际公开的 Gitee `update.json`；两个通道的实际原文都必须在与同一版本说明完全一致后，才能报告发布完成：
+
+```powershell
+gh release view v1.1.40 --repo Jacob0127/AdbTeam --json tagName,body,isDraft,isPrerelease > release.json
+gh release download v1.1.40 --repo Jacob0127/AdbTeam --pattern update.json --clobber
+python verify_release_notes.py --version 1.1.40 --require-github --github-release-json release.json --manifest update.json --remote-manifest-url https://gitee.com/jacob0127/AdbTeam/raw/release-assets/update.json
+```
+
+缺少任一通道、版本号不一致、正文为空或与仓库说明不同都会使核验失败。发布渠道不可达也必须如实报告为阻塞，不能跳过核验或把推送成功当作最终验收。
 
 ## 轻量化与资源边界
 

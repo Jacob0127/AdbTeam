@@ -440,7 +440,8 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_prompt_immediate_defer_hide_does_not_install_or_cancel(self):
         checker = FakeChecker("team", "1.1.37")
-        dialog = UpdateDialog(checker, {"version": "1.2.0"}, countdown=60, clock=ManualClock())
+        dialog = UpdateDialog(checker, {"version": "1.2.0", "notes": "更新说明"},
+                              countdown=60, clock=ManualClock())
         self.addCleanup(dialog.deleteLater)
         deferred = []
         dialog.deferRequested.connect(lambda release: deferred.append(release))
@@ -455,7 +456,8 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(len(checker.downloads), 1)
         self.assertEqual(deferred, [])
         self.addCleanup(lambda: dialog.abort())
-        other = UpdateDialog(checker, {"version": "1.2.0"}, countdown=60, clock=ManualClock())
+        other = UpdateDialog(checker, {"version": "1.2.0", "notes": "更新说明"},
+                             countdown=60, clock=ManualClock())
         self.addCleanup(other.deleteLater)
         other.deferRequested.connect(lambda release: deferred.append(release))
         other.later.click()
@@ -689,7 +691,8 @@ class ReconnectTests(unittest.TestCase):
 
             interrupt()
             changed = dict(window.cfg["servers"][0], password="new")
-            team_client.MainWindow.profile_dialog = lambda self, profile, title: changed
+            team_client.MainWindow.profile_dialog = (
+                lambda self, profile, title, handler=None: handler(changed))
             window.edit_profile(0)
             self.assertFalse(state.reconnect_active)
             self.assertIn("连接信息已修改", state.note_text)

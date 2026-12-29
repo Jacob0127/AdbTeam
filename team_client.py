@@ -1,4 +1,5 @@
 """ADB Team 多人转发客户端。"""
+import copy
 import faulthandler
 import json
 import logging
@@ -22,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 from team_link import HostKeyChanged, Link, NewHost, RequestError, TaskError, devices, login
 from team_reconnect import ReconnectScheduler
+from server_profile_dialog import ServerProfileDialog
 from team_update import UpdateCoordinator, UpdateChecker, UpdateDialog, launch_installer
 from team_config import (
     DEFAULT_INTERVAL, DEFAULT_SERVICE_DIR, current_username, default_profile, load_config,
@@ -414,6 +416,8 @@ QLabel#command {
 }
 QLabel#dialogTitle { font-size:20px; font-weight:700; color:#152740; }
 QLabel#dialogText { font-size:13px; color:#5f7189; }
+QLabel#dialogError { font-size:13px; color:#b42318; background:#fff1f0;
+                     border:1px solid #f5b5ad; border-radius:8px; padding:8px 10px; }
 QLabel#serviceMetric { font-size:18px; font-weight:700; color:#1c2f4a; }
 QLabel#serviceMetricLabel { font-size:11px; color:#5f7189; }
 QLineEdit {
@@ -1356,12 +1360,28 @@ class MainWindow(QMainWindow):
             box.setChecked(target)
         self.update_select_all_button()
 
-    def profile_dialog(self, profile=None, title="服务器连接"):
+    def profile_dialog(self, profile=None, title="服务器连接", handler=None):
+        if handler is None:
+            raise TypeError("服务器配置对话框必须提供保存处理函数")
         profile = dict(profile or default_profile())
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
+        hidden = copy.deepcopy(profile)
+
+        def validated_and_protected(values, save_credentials):
+            candidate = dict(hidden)
+            candidate.update(values)
+            data = validate_profile(candidate)
+            data["name"] = data["name"] or data["host"]
+            data["save_credentials"] = bool(save_credentials)
+            if save_credentials:
+                data["password"] = protect_secret(data["password"])
+            else:
+                # Keep transient credentials in memory for the login that
+                # follows. save_config strips them from the disk copy.
+                data["password"] = str(data.get("password", ""))
+            return handler(data)
+
+        dialog = ServerProfileDialog(self, title, STYLE, validated_and_protected)
         dialog.resize(520, 620)
-        dialog.setStyleSheet(STYLE)
         outer = QVBoxLayout(dialog)
         outer.setContentsMargins(26, 22, 26, 20)
         outer.setSpacing(14)
@@ -1413,31 +1433,18 @@ class MainWindow(QMainWindow):
                 inputs["name"].setText(value)
                 auto_host["value"] = value
         inputs["host"].textEdited.connect(host_changed)
-        for field in inputs.values():
-            field.returnPressed.connect(lambda: dialog.done(1))
+        outer.addWidget(dialog.error_label)
         footer = QHBoxLayout()
         footer.addStretch()
-        footer.addWidget(button("取消", dialog.reject, "ghostSmall"))
-        footer.addWidget(button("保存", lambda: dialog.done(1), "primary"))
+        cancel = button("取消", dialog.reject, "ghostSmall")
+        save = button("保存", dialog.submit, "primary")
+        footer.addWidget(cancel)
+        footer.addWidget(save)
         outer.addLayout(footer)
-        if dialog.exec() != 1:
+        dialog.bind(inputs, save_box, save, cancel)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
-        data = {key: edit.text() if key == "password" else edit.text().strip()
-                for key, edit in inputs.items()}
-        try:
-            data = validate_profile(data)
-        except ValueError as exc:
-            self.confirm("输入内容有误", str(exc))
-            return None
-        data["name"] = data["name"] or data["host"]
-        data["save_credentials"] = save_box.isChecked()
-        if save_box.isChecked():
-            data["password"] = protect_secret(data["password"])
-        else:
-            # Keep them in memory for the login that follows the dialog. The
-            # save flag ensures save_config strips them from disk.
-            data["password"] = str(data.get("password", ""))
-        return data
+        return dialog.saved_data
 
     def load_profile(self, profile):
         self.username.setText(current_username())
@@ -1499,19 +1506,25 @@ class MainWindow(QMainWindow):
 
     def new_profile(self):
         had_servers = bool(self.cfg["servers"])
-        data = self.profile_dialog(default_profile(), "新增服务器连接")
-        if data is None:
-            return
-        self.cfg["servers"].append(data)
-        if not had_servers:
-            self.cfg["active"] = 0
-        save_config(self.cfg, CONFIG)
-        self.schedule_server_rows()
-        if not had_servers:
-            self.check_devices()
-        if not had_servers and self.pending_login:
-            self.pending_login = False
-            QTimer.singleShot(100, self.toggle)
+
+        def persist(data):
+            updated = copy.deepcopy(self.cfg)
+            updated["servers"].append(data)
+            if not had_servers:
+                updated["active"] = len(updated["servers"]) - 1
+            # Publish the new configuration to the in-memory model only after
+            # the disk write has completed successfully.
+            save_config(updated, CONFIG)
+            self.cfg = updated
+            self.schedule_server_rows()
+            if not had_servers:
+                self.check_devices()
+            if not had_servers and self.pending_login:
+                self.pending_login = False
+                QTimer.singleShot(100, self.toggle)
+            return data
+
+        self.profile_dialog(default_profile(), "新增服务器连接", persist)
 
     def edit_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):
@@ -1519,41 +1532,48 @@ class MainWindow(QMainWindow):
         endpoint_keys = ("host", "ssh_user", "ssh_port", "api_port")
         was_active = index == int(self.cfg.get("active", 0))
         original = dict(self.cfg["servers"][index])
-        data = self.profile_dialog(original, "编辑服务器连接")
-        if data is None:
-            return
-        original_endpoint = self.profile_endpoint(original)
-        endpoint_changed = any(
-            str(data.get(key)) != str(original.get(key)) for key in endpoint_keys)
-        old_state = self.sessions.get(original_endpoint)
-        recovering = bool(old_state and old_state.reconnect_active)
-        credentials_changed = (
-            str(data.get("password") or "") != unprotect_secret(original.get("password")) or
-            str(data.get("key") or "") != str(original.get("key") or "") or
-            bool(data.get("save_credentials")) != bool(original.get("save_credentials"))
-        )
-        if self.profile_in_use(original) and not recovering:
-            QMessageBox.information(
-                self, "正在连接服务器",
-                "当前服务器正在使用中。可以修改名称和记住的凭据；"
-                "IP、用户名、SSH 端口或 API 端口请在切换或退出登录后修改。")
-            return
-        if recovering and (endpoint_changed or credentials_changed):
-            self.cancel_reconnect(original_endpoint,
-                                  "服务器连接信息已修改，已取消自动重连")
-        new_endpoint = self.profile_endpoint(data)
-        if original_endpoint != new_endpoint:
-            if old_state is not None and (not self.session_in_use(old_state) or recovering):
-                self.sessions.pop(original_endpoint, None)
-        self.cfg["servers"][index] = data
-        if was_active:
-            self.cfg["active"] = index
-        save_config(self.cfg, CONFIG)
-        self.schedule_server_rows()
-        self.apply_active_session()
-        if self.pending_login:
-            self.pending_login = False
-            QTimer.singleShot(100, self.toggle)
+
+        def persist(data):
+            original_endpoint = self.profile_endpoint(original)
+            endpoint_changed = any(
+                str(data.get(key)) != str(original.get(key)) for key in endpoint_keys)
+            old_state = self.sessions.get(original_endpoint)
+            recovering = bool(old_state and old_state.reconnect_active)
+            new_secret = (unprotect_secret(data.get("password"))
+                          if data.get("save_credentials")
+                          else str(data.get("password") or ""))
+            credentials_changed = (
+                str(new_secret) != unprotect_secret(original.get("password")) or
+                str(data.get("key") or "") != str(original.get("key") or "") or
+                bool(data.get("save_credentials")) != bool(original.get("save_credentials"))
+            )
+            if self.profile_in_use(original) and not recovering:
+                raise ValueError(
+                    "当前服务器正在使用中，请先切换服务器或退出登录后再修改连接配置。")
+            if (str(data.get("host")) != str(original.get("host")) or
+                    str(data.get("ssh_port")) != str(original.get("ssh_port"))):
+                data["fingerprint"] = ""
+            updated = copy.deepcopy(self.cfg)
+            updated["servers"][index] = data
+            if was_active:
+                updated["active"] = index
+            save_config(updated, CONFIG)
+            self.cfg = updated
+            if recovering and (endpoint_changed or credentials_changed):
+                self.cancel_reconnect(original_endpoint,
+                                      "服务器连接信息已修改，已取消自动重连")
+            new_endpoint = self.profile_endpoint(data)
+            if original_endpoint != new_endpoint:
+                if old_state is not None and (not self.session_in_use(old_state) or recovering):
+                    self.sessions.pop(original_endpoint, None)
+            self.schedule_server_rows()
+            self.apply_active_session()
+            if self.pending_login:
+                self.pending_login = False
+                QTimer.singleShot(100, self.toggle)
+            return data
+
+        self.profile_dialog(original, "编辑服务器连接", persist)
 
     def delete_profile(self, index):
         if not 0 <= index < len(self.cfg["servers"]):

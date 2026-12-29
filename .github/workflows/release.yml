@@ -21,12 +21,16 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-team.txt
 
-      - name: Verify application version
+      - name: Verify application version and mandatory update notes
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
           if ("v$version" -ne "$env:GITHUB_REF_NAME") {
             throw "Tag $env:GITHUB_REF_NAME does not match version.py ($version)"
+          }
+          $note = python -c "from version import APP_VERSION; from release_notes import require_update_notes; print(require_update_notes(APP_VERSION))"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$note")) {
+            throw "Release blocked: release_notes.json has no clear user-facing update note for $version"
           }
 
       - name: Run tests
@@ -71,8 +75,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = "ADB Team $version：修复 Windows 深色系统下父级消息框、输入对话框、自动更新按钮与进度条的 palette 失配；统一客户端、管理端、登录框和更新提示的可访问语义色，普通文字目标 4.5:1、必要图形 3:1，运行期系统主题变化会恢复品牌 palette。保留 v1.1.38 的自动更新、断联重连、轻量化与安全校验语义。完整证据见 THEME.md。"
-          python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist --notes $notes
+          python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist
           if ($LASTEXITCODE -ne 0) { throw "Update manifest failed" }
 
       - name: Publish GitHub Release
@@ -80,6 +83,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          $notes = python -c "from version import APP_VERSION; from release_notes import require_update_notes; print(require_update_notes(APP_VERSION))"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$notes")) {
+            throw "Release blocked: release_notes.json has no publishable note for this version"
+          }
           gh release create $env:GITHUB_REF_NAME `
             dist\AdbForwardTeam.exe `
             dist\AdbForwardAdmin.exe `
@@ -87,5 +95,14 @@ jobs:
             dist\update.json `
             --repo $env:GITHUB_REPOSITORY `
             --title "ADB Team $env:GITHUB_REF_NAME" `
-            --generate-notes `
+            --notes $notes `
             --latest
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }
+          $verifyDir = Join-Path $env:RUNNER_TEMP "adbtool-release-verify"
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+          gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json tagName,body,isDraft,isPrerelease | Set-Content -Encoding utf8 (Join-Path $verifyDir "release.json")
+          if ($LASTEXITCODE -ne 0) { throw "Cannot read published GitHub Release description" }
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern update.json --dir $verifyDir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Cannot download published update.json" }
+          python verify_release_notes.py --version $version --require-github --github-release-json (Join-Path $verifyDir "release.json") --manifest (Join-Path $verifyDir "update.json")
+          if ($LASTEXITCODE -ne 0) { throw "Post-release update-note verification failed" }

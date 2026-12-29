@@ -1,5 +1,6 @@
 """ADB Team 客户端配置、凭据和后台启动设置。"""
 import base64
+import copy
 import ctypes
 import getpass
 import json
@@ -291,7 +292,11 @@ def load_config(path=CONFIG):
 def save_config(config, path=CONFIG):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(normalize_config(config), ensure_ascii=False, indent=2),
+    staged = copy.deepcopy(config)
+    for profile in staged.get("servers", []):
+        if isinstance(profile, dict) and not profile.get("save_credentials", False):
+            profile.pop("password", None)
+    path.write_text(json.dumps(normalize_config(staged), ensure_ascii=False, indent=2),
                     encoding="utf8")
 
 
