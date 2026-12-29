@@ -4,8 +4,10 @@ import copy
 import ctypes
 import getpass
 import json
+import os
 import platform
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -291,13 +293,33 @@ def load_config(path=CONFIG):
 
 def save_config(config, path=CONFIG):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     staged = copy.deepcopy(config)
     for profile in staged.get("servers", []):
         if isinstance(profile, dict) and not profile.get("save_credentials", False):
             profile.pop("password", None)
-    path.write_text(json.dumps(normalize_config(staged), ensure_ascii=False, indent=2),
-                    encoding="utf8")
+    payload = json.dumps(normalize_config(staged), ensure_ascii=False, indent=2)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = None
+    temporary = None
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".%s." % path.name, suffix=".tmp", dir=str(path.parent))
+        with os.fdopen(descriptor, "w", encoding="utf8") as handle:
+            descriptor = None
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    except Exception:
+        if descriptor is not None:
+            os.close(descriptor)
+        if temporary is not None:
+            try:
+                Path(temporary).unlink()
+            except FileNotFoundError:
+                pass
+        raise
 
 
 def startup_command():

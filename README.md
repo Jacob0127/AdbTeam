@@ -268,7 +268,7 @@ Windows 配置位于 `%USERPROFILE%\.adb-team`：
 
 ### 发布流程
 
-1. 修改 `version.py` 中的 `APP_VERSION`，并在 `release_notes.json` 用相同的版本键写入清晰、面向用户的更新说明。没有该版本说明时，发布流程必须中止，不能填入通用占位文字。
+1. 修改 `version.py` 中的 `APP_VERSION`，并在 `release_notes.json` 用相同的版本键写入清晰、面向用户的更新说明；同时在 `release_notes.py` 的已审核 SHA-256 登记中加入该版本的 64 位小写摘要。没有说明、摘要转录错误、通用占位文字或复用 `release_history.json` 中任一已发布旧说明时，发布流程必须中止。
 2. 提交代码。
 3. 创建与版本一致的标签并推送：
 
@@ -285,14 +285,14 @@ GitHub Actions 会先核对标签、`APP_VERSION` 和该版本的必填更新说
 python publish_gitee_assets.py --version 1.1.40 --dist dist
 ```
 
-`publish_gitee_assets.py` 在创建临时仓库、分片或推送之前从同一个 `release_notes.json` 读取该版本原文并写入 Gitee `release-assets` 上的 `update.json`；缺少说明、占位说明，或 `--notes` 与仓库元数据不一致都会失败。程序端的 `team_update.normalize_manifest()` 也拒绝空 `notes` 和超长说明，不再用“包含稳定性与体验改进”兜底，因此任一发布通道都不能弹出缺少明确内容的更新提示。发布者为新版本补写更新说明是每条发布分支的必需步骤；只改 `version.py`、只打标签或手工跳过脚本均不能通过门禁。
+`publish_gitee_assets.py` 在创建临时仓库、分片或推送之前从同一个 `release_notes.json` 读取该版本原文并写入 Gitee `release-assets` 上的 `update.json`；缺少说明、占位说明，或 `--notes` 与仓库元数据不一致都会失败。**Gitee 当前发布机制没有 formal Release 正文，也不调用 Gitee Releases API**：它只更新 `release-assets` 分支上的 `update.json` 和资产分片，因此不存在需要同步的 Gitee 正式 Release 描述；提供给程序的 Gitee 用户说明就是 `update.json.notes`，必须保存上面的完整原文。程序端的 `team_update.normalize_manifest()` 也拒绝空 `notes` 和超长说明，不再用“包含稳定性与体验改进”兜底，因此任一发布通道都不能弹出缺少明确内容的更新提示。发布者为新版本补写更新说明是每条发布分支的必需步骤；只改 `version.py`、只打标签或手工跳过脚本均不能通过门禁。
 
-发布后还必须核验实际对外内容，不能只检查本地构建文件。GitHub Actions 在 `gh release create` 之后读取该 Release 的实际描述与附件 `update.json`，再用 `verify_release_notes.py` 核对版本、原文和发布状态。Gitee 推送完成后，交付前执行同一核验器读取实际公开的 Gitee `update.json`；两个通道的实际原文都必须在与同一版本说明完全一致后，才能报告发布完成：
+发布后还必须核验实际对外内容，不能只检查本地构建文件。GitHub Actions 在 `gh release create` 之后读取该 Release 的实际描述与附件 `update.json`，立即核验 GitHub 描述和 GitHub 完整清单；该自动步骤只覆盖 GitHub 通道，不能代替 Gitee 完成后的最终双通道签收。Gitee 推送完成后，必须执行 `verify_release_notes.py` 的最终核验：不带显式 `--require-*` 参数时默认同时要求 GitHub Release 描述、完整 GitHub `update.json` 和完整 Gitee `update.json`；最终交付命令也显式列出三个要求。清单必须含两端 EXE 与服务包的权威 URL、正整数大小、64 位小写 SHA-256、Gitee 压缩包成员/大小/摘要、连续分片与大小合计，并核对两源原始资产摘要/大小一致。缺任一通道、空或 notes-only 清单、字段缺失、URL/摘要漂移或渠道不可达都失败，不能跳过，也不能为通过而改权威说明：
 
 ```powershell
 gh release view v1.1.40 --repo Jacob0127/AdbTeam --json tagName,body,isDraft,isPrerelease > release.json
 gh release download v1.1.40 --repo Jacob0127/AdbTeam --pattern update.json --clobber
-python verify_release_notes.py --version 1.1.40 --require-github --github-release-json release.json --manifest update.json --remote-manifest-url https://gitee.com/jacob0127/AdbTeam/raw/release-assets/update.json
+python verify_release_notes.py --version 1.1.40 --require-github-release --require-github-manifest --require-gitee-manifest --github-release-json release.json --manifest update.json --remote-manifest-url https://gitee.com/jacob0127/AdbTeam/raw/release-assets/update.json
 ```
 
 缺少任一通道、版本号不一致、正文为空或与仓库说明不同都会使核验失败。发布渠道不可达也必须如实报告为阻塞，不能跳过核验或把推送成功当作最终验收。

@@ -253,27 +253,88 @@ class LightweightOptimizationTests(unittest.TestCase):
     def test_port_pool_scale_up_wakes_sleeping_server_without_polling(self):
         import team_server
 
-        pool = team_server.PortPool(_free_ports(5), initial=2, scale_down_after=0)
+        class FakeListener:
+            def __init__(self, port):
+                self.port = port
+                self.socket = socket.socket()
+                self.closed = False
+
+            def fileno(self):
+                return self.socket.fileno()
+
+            def close(self):
+                self.socket.close()
+                self.closed = True
+
+        # This test owns the wake/scale contract, not the host ephemeral port
+        # lifecycle. A deterministic bind double prevents unrelated processes
+        # from turning an expected occupied slot into a flaky failure.
+        pool = team_server.PortPool([51001, 51002, 51003, 51004, 51005],
+                                    initial=2, scale_down_after=0)
         swept = threading.Event()
         original = pool.sweep
 
         def notify():
-            # Signal after the real sweep completes. Setting the event first
-            # lets the test observe the half-finished listeners on a busy host.
             result = original()
             swept.set()
             return result
 
         pool.sweep = notify
-        pool.start()
-        try:
-            self.assertFalse(swept.wait(0.25))
-            self.assertTrue(pool.scale_up())
-            self.assertTrue(swept.wait(0.5))
-            self.assertEqual(pool.capacity, 3)
-            self.assertEqual(set(pool.listeners), set(pool.active_ports()))
-        finally:
-            pool.close()
+        with mock.patch.object(team_server, "bind_port",
+                               side_effect=lambda port: FakeListener(port)):
+            pool.start()
+            try:
+                self.assertFalse(swept.wait(0.25))
+                self.assertTrue(pool.scale_up())
+                self.assertTrue(swept.wait(0.5))
+                self.assertEqual(pool.capacity, 3)
+                self.assertEqual(set(pool.listeners), set(pool.active_ports()))
+                self.assertTrue(all(listener.closed is False
+                                    for listener in pool.listeners.values()))
+            finally:
+                pool.close()
+
+    def test_port_pool_marks_busy_scale_up_slot_occupied_and_retries_it(self):
+        import team_server
+
+        class FakeListener:
+            def __init__(self, port):
+                self.port = port
+                self.socket = socket.socket()
+
+            def fileno(self):
+                return self.socket.fileno()
+
+            def close(self):
+                self.socket.close()
+
+        ports = [52001, 52002, 52003, 52004, 52005]
+        busy = {ports[2]}
+        attempts = []
+
+        def bind(port):
+            attempts.append(port)
+            if port in busy:
+                raise OSError("address already in use")
+            return FakeListener(port)
+
+        pool = team_server.PortPool(ports, initial=2, scale_down_after=0)
+        with mock.patch.object(team_server, "bind_port", side_effect=bind):
+            try:
+                pool.start()
+                self.assertEqual(set(pool.listeners), set(ports[:2]))
+                self.assertTrue(pool.scale_up())
+                self.assertEqual(pool.capacity, 3)
+                self.assertEqual(set(pool.listeners), set(ports[:2]))
+                status = pool.status()["pool"]
+                self.assertEqual(status["occupied_by_other"], [ports[2]])
+                self.assertEqual(status["free"], 2)
+                busy.clear()
+                pool.retry_busy_ports()
+                self.assertEqual(set(pool.listeners), set(ports[:3]))
+                self.assertEqual(pool.status()["pool"]["occupied_by_other"], [])
+            finally:
+                pool.close()
 
 
 class VerificationSummaryCacheTests(unittest.TestCase):

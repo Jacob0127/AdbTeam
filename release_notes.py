@@ -1,13 +1,22 @@
 """Mandatory, versioned user-facing update notes shared by release channels."""
+import hashlib
 import json
 import re
 from pathlib import Path
 
 
 NOTES_PATH = Path(__file__).with_name("release_notes.json")
+HISTORY_PATH = Path(__file__).with_name("release_history.json")
 MAX_UPDATE_NOTES_LENGTH = 20000
 MIN_UPDATE_NOTES_LENGTH = 6
 VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+# Reviewed digests pin both text integrity and the immutable published history.
+VERIFIED_NOTE_SHA256 = {
+    "1.1.38": "d3ee1729763d4ac6433de3013d8fd4006022528e1fe6e4c116a075799f14a53e",
+    "1.1.39": "bef0423d0ccb7bf5a25a4abdb9e77ddfc65542225e7770bb1d80d9e80fa280fe",
+    "1.1.40": "4600c2b822fdce81a261eea4dd5c6878232c9f772d52a845ddfa3ee5aad72541",
+}
 GENERIC_NOTES = {"包含稳定性与体验改进。", "包含稳定性与体验改进",
                  "稳定性改进", "todo", "tbd", "placeholder", "待补充", "待填写"}
 LINK_ONLY_NOTE = re.compile(
@@ -31,7 +40,25 @@ def normalize_version(value):
     return version
 
 
-def validate_note(version, value):
+def note_sha256(note):
+    return hashlib.sha256(str(note).encode("utf-8")).hexdigest()
+
+
+def verify_note_digest(version, note, expected_digest):
+    version = normalize_version(version)
+    expected = str(expected_digest or "")
+    if not SHA256_PATTERN.fullmatch(expected):
+        raise ReleaseNotesError(
+            "版本 %s 的 SHA-256 转录不是 64 位小写十六进制：%r" % (version, expected))
+    actual = note_sha256(note)
+    if actual != expected:
+        raise ReleaseNotesError(
+            "版本 %s 的 SHA-256 转录错误：预期 %s，原文实际 %s" %
+            (version, expected, actual))
+    return actual
+
+
+def _normalize_note(version, value):
     if not isinstance(value, str):
         raise ReleaseNotesError("版本 %s 的用户更新说明必须是文本" % version)
     note = value.strip()
@@ -55,6 +82,41 @@ def validate_note(version, value):
     return note
 
 
+def load_release_history(path=HISTORY_PATH):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ReleaseNotesError("无法读取历史用户更新说明：%s" % exc)
+    if not isinstance(data, dict) or not data:
+        raise ReleaseNotesError("历史用户更新说明必须是非空版本索引对象")
+    history = {}
+    owners = {}
+    for version, value in data.items():
+        key = normalize_version(version)
+        note = _normalize_note(key, value)
+        expected = VERIFIED_NOTE_SHA256.get(key)
+        if expected is None:
+            raise ReleaseNotesError("历史版本 %s 缺少已审核 SHA-256 登记" % key)
+        verify_note_digest(key, note, expected)
+        if note in owners:
+            raise ReleaseNotesError(
+                "历史版本 %s 与 %s 不能保存相同说明" % (key, owners[note]))
+        owners[note] = key
+        history[key] = note
+    return history
+
+
+def validate_note(version, value, history=None):
+    key = normalize_version(version)
+    note = _normalize_note(key, value)
+    history = load_release_history() if history is None else history
+    for previous, old_note in history.items():
+        if previous != key and note == old_note:
+            raise ReleaseNotesError(
+                "版本 %s 不能复用历史版本 %s 的用户更新说明" % (key, previous))
+    return note
+
+
 def load_release_notes(path=NOTES_PATH):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -62,17 +124,23 @@ def load_release_notes(path=NOTES_PATH):
         raise ReleaseNotesError("无法读取用户更新说明元数据：%s" % exc)
     if not isinstance(data, dict):
         raise ReleaseNotesError("用户更新说明元数据必须是按版本索引的对象")
+    history = load_release_history()
     notes = {}
     owners = {}
     for version, value in data.items():
         key = normalize_version(version)
-        validated = validate_note(key, value)
+        validated = validate_note(key, value, history)
         previous = owners.get(validated)
         if previous is not None:
             raise ReleaseNotesError(
                 "版本 %s 不能复用版本 %s 的用户更新说明" % (key, previous))
         owners[validated] = key
         notes[key] = validated
+    for key, note in notes.items():
+        expected = VERIFIED_NOTE_SHA256.get(key)
+        if expected is None:
+            raise ReleaseNotesError("版本 %s 缺少已审核 SHA-256 登记" % key)
+        verify_note_digest(key, note, expected)
     return notes
 
 

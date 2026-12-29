@@ -1,4 +1,5 @@
 """Fail-closed update-note synchronization across metadata and release channels."""
+import copy
 import hashlib
 import json
 import os
@@ -22,6 +23,9 @@ CANDIDATE_NOTE = (
     "客户端与管理端新增/编辑服务器配置时，按回车即可校验并保存；"
     "修复回车直接退出未保存的问题。"
 )
+VERIFIED_CANDIDATE_SHA256 = (
+    "4600c2b822fdce81a261eea4dd5c6878232c9f772d52a845ddfa3ee5aad72541"
+)
 
 
 class ReleaseNotesGateTests(unittest.TestCase):
@@ -36,6 +40,60 @@ class ReleaseNotesGateTests(unittest.TestCase):
         self.assertIn(APP_VERSION, stored)
         self.assertEqual(release_notes.require_update_notes("1.1.40"),
                          CANDIDATE_NOTE)
+        self.assertEqual(len(CANDIDATE_NOTE), 45)
+        self.assertEqual(len(CANDIDATE_NOTE.encode("utf-8")), 133)
+        self.assertEqual(len(VERIFIED_CANDIDATE_SHA256), 64)
+        self.assertEqual(release_notes.note_sha256(CANDIDATE_NOTE),
+                         VERIFIED_CANDIDATE_SHA256)
+        self.assertEqual(release_notes.verify_note_digest(
+            "1.1.40", CANDIDATE_NOTE, VERIFIED_CANDIDATE_SHA256),
+            VERIFIED_CANDIDATE_SHA256)
+
+    def test_digest_transcription_rejects_truncated_wrong_and_nonlowercase_values(self):
+        wrong = (
+            VERIFIED_CANDIDATE_SHA256[:-1],
+            VERIFIED_CANDIDATE_SHA256[:-4],
+            VERIFIED_CANDIDATE_SHA256[:-1] + "0",
+            VERIFIED_CANDIDATE_SHA256.upper(),
+            "ddfa3ee5aad72541",
+        )
+        for value in wrong:
+            with self.subTest(value=value):
+                with self.assertRaises(release_notes.ReleaseNotesError):
+                    release_notes.verify_note_digest(
+                        "1.1.40", CANDIDATE_NOTE, value)
+
+    def test_evidence_hash_transcriptions_match_canonical_source_and_artifacts(self):
+        evidence = (ROOT / "ENTER_SAVE_UPDATE.md").read_text(encoding="utf-8")
+        self.assertIn(VERIFIED_CANDIDATE_SHA256, evidence)
+        metadata_hash = hashlib.sha256(
+            (ROOT / "release_notes.json").read_bytes()).hexdigest()
+        self.assertEqual(len(metadata_hash), 64)
+        self.assertIn(metadata_hash, evidence)
+        for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe", "adb-team-server.zip"):
+            artifact = ROOT / "dist" / name
+            if artifact.is_file():
+                digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+                self.assertEqual(len(digest), 64)
+                self.assertIn(digest, evidence)
+
+    def test_pinned_history_rejects_reused_v1138_and_v1139_text(self):
+        history = release_notes.load_release_history()
+        self.assertEqual(set(history), {"1.1.38", "1.1.39"})
+        self.assertEqual(release_notes.note_sha256(history["1.1.38"]),
+                         "d3ee1729763d4ac6433de3013d8fd4006022528e1fe6e4c116a075799f14a53e")
+        self.assertEqual(release_notes.note_sha256(history["1.1.39"]),
+                         "bef0423d0ccb7bf5a25a4abdb9e77ddfc65542225e7770bb1d80d9e80fa280fe")
+        current = json.loads(release_notes.NOTES_PATH.read_text(encoding="utf-8"))
+        for previous in ("1.1.38", "1.1.39"):
+            with self.subTest(previous=previous), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "reused-history.json"
+                changed = dict(current)
+                changed["1.1.40"] = history[previous]
+                path.write_text(json.dumps(changed, ensure_ascii=False),
+                                encoding="utf-8")
+                with self.assertRaisesRegex(release_notes.ReleaseNotesError, "历史版本"):
+                    release_notes.require_update_notes("1.1.40", path)
 
     def test_missing_blank_generic_and_mismatched_notes_fail_closed(self):
         cases = ({"1.2.3": ""}, {"1.2.3": "   \n"}, {"1.2.3": "包含稳定性与体验改进。"},
@@ -75,7 +133,8 @@ class ReleaseNotesGateTests(unittest.TestCase):
             workflow)
         self.assertIn("python verify_release_notes.py", workflow)
         self.assertIn("gh release view", workflow)
-        self.assertIn("--require-github", workflow)
+        self.assertIn("--require-github-release", workflow)
+        self.assertIn("--require-github-manifest", workflow)
 
     def _fake_dist(self, folder):
         dist = Path(folder) / "dist"
@@ -131,8 +190,7 @@ class ReleaseNotesGateTests(unittest.TestCase):
             completed = subprocess.run(
                 [sys.executable, str(ROOT / "publish_gitee_assets.py"),
                  "--version", APP_VERSION, "--dist", str(dist),
-                 "--remote", str(remote), "--chunk-size", "8",
-                 "--asset-base-url", "https://gitee.com/example/release-assets"],
+                 "--remote", str(remote), "--chunk-size", "8"],
                 cwd=ROOT, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=60)
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
@@ -148,6 +206,16 @@ class ReleaseNotesGateTests(unittest.TestCase):
                 manifest["assets"]["AdbForwardTeam.exe"]["sha256"],
                 hashlib.sha256(b"candidate-client").hexdigest())
             self.assertIn("parts", manifest["assets"]["AdbForwardTeam.exe"])
+            github_path = release_manifest.build_manifest(
+                "Jacob0127/AdbTeam", "v" + APP_VERSION, APP_VERSION, dist)
+            github_manifest = json.loads(github_path.read_text(encoding="utf-8"))
+            self.assertEqual(verify_release_notes.verify_release(
+                APP_VERSION,
+                github_releases=[("local-release-fixture", {
+                    "tagName": "v" + APP_VERSION, "body": canonical_note,
+                    "isDraft": False, "isPrerelease": False})],
+                manifests=[("github-update.json", github_manifest),
+                           ("gitee-update.json", manifest)]), canonical_note)
 
     def test_cli_generators_refuse_a_version_different_from_the_build(self):
         with tempfile.TemporaryDirectory(prefix="adbtool-version-gate-") as folder:
@@ -190,19 +258,78 @@ class ReleaseNotesGateTests(unittest.TestCase):
         with self.assertRaisesRegex(team_update.UpdateError, "用户更新说明过长"):
             team_update.normalize_manifest(self._valid_manifest("x" * 20001))
 
+    def _github_manifest(self, note, version="1.1.40"):
+        payloads = {
+            "AdbForwardTeam.exe": b"candidate-client",
+            "AdbForwardAdmin.exe": b"candidate-admin",
+            "adb-team-server.zip": b"candidate-server",
+        }
+        assets = {
+            name: {
+                "url": "%sv%s/%s" % (verify_release_notes.GITHUB_ASSET_ROOT,
+                                      version, name),
+                "sha256": hashlib.sha256(payloads[name]).hexdigest(),
+                "size": len(payloads[name]),
+            }
+            for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe")
+        }
+        package = payloads["adb-team-server.zip"]
+        return {
+            "version": version, "notes": note, "assets": assets,
+            "server_package": {
+                "url": "%sv%s/adb-team-server.zip" %
+                       (verify_release_notes.GITHUB_ASSET_ROOT, version),
+                "sha256": hashlib.sha256(package).hexdigest(),
+                "size": len(package),
+            },
+        }
+
+    def _gitee_manifest(self, note, version="1.1.40"):
+        github = self._github_manifest(note, version)
+        assets = {}
+        for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe"):
+            archive = b"compressed-" + name.encode("ascii") + b"-archive-payload"
+            split = len(archive) // 2
+            chunks = (archive[:split], archive[split:])
+            stem = Path(name).stem
+            parts = [{
+                "url": "%s%s.zip.part%03d" %
+                       (verify_release_notes.GITEE_ASSET_ROOT, stem, index),
+                "sha256": hashlib.sha256(chunk).hexdigest(),
+                "size": len(chunk),
+            } for index, chunk in enumerate(chunks, start=1)]
+            assets[name] = {
+                "url": parts[0]["url"],
+                "sha256": github["assets"][name]["sha256"],
+                "size": github["assets"][name]["size"],
+                "archive_member": name,
+                "archive_sha256": hashlib.sha256(archive).hexdigest(),
+                "archive_size": len(archive),
+                "parts": parts,
+            }
+        package = github["server_package"]
+        return {
+            "version": version, "notes": note, "assets": assets,
+            "server_package": {
+                "url": verify_release_notes.GITEE_ASSET_ROOT + "adb-team-server.zip",
+                "sha256": package["sha256"], "size": package["size"],
+            },
+        }
+
     def test_post_release_gate_requires_exact_version_and_note_in_every_channel(self):
         github_release = {
             "tagName": "v1.1.40", "body": CANDIDATE_NOTE,
             "isDraft": False, "isPrerelease": False,
         }
-        manifest = self._valid_manifest(CANDIDATE_NOTE)
+        github_manifest = self._github_manifest(CANDIDATE_NOTE)
+        gitee_manifest = self._gitee_manifest(CANDIDATE_NOTE)
         self.assertEqual(verify_release_notes.verify_release(
             "1.1.40", github_releases=[("published-release", github_release)],
-            manifests=[("github-update.json", manifest),
-                       ("gitee-update.json", manifest)],
-            require_github=True), CANDIDATE_NOTE)
+            manifests=[("github-update.json", github_manifest),
+                       ("gitee-update.json", gitee_manifest)]),
+            CANDIDATE_NOTE)
 
-        wrong_version = dict(manifest, version="1.1.41")
+        wrong_version = dict(github_manifest, version="1.1.41")
         with self.assertRaisesRegex(verify_release_notes.VerificationError, "版本"):
             verify_release_notes.verify_release(
                 "1.1.40", manifests=[("wrong-version", wrong_version)])
@@ -210,35 +337,107 @@ class ReleaseNotesGateTests(unittest.TestCase):
             verify_release_notes.verify_release(
                 "1.1.40", github_releases=[(
                     "brief-body", dict(github_release, body="compare link"))],
-                require_github=True)
+                manifests=[("github-update.json", github_manifest),
+                           ("gitee-update.json", gitee_manifest)])
         with self.assertRaisesRegex(verify_release_notes.VerificationError, "缺少"):
             verify_release_notes.verify_release(
                 "1.1.40", manifests=[(
-                    "blank-note", dict(manifest, notes="  "))])
-        with self.assertRaisesRegex(verify_release_notes.VerificationError, "GitHub"):
-            verify_release_notes.verify_release(
-                "1.1.40", manifests=[("gitee-only", manifest)], require_github=True)
+                    "blank-note", dict(gitee_manifest, notes=""))])
+
+    def test_post_release_gate_rejects_missing_channels_and_incomplete_manifests(self):
+        release = {
+            "tagName": "v1.1.40", "body": CANDIDATE_NOTE,
+            "isDraft": False, "isPrerelease": False,
+        }
+        github = self._github_manifest(CANDIDATE_NOTE)
+        gitee = self._gitee_manifest(CANDIDATE_NOTE)
+        cases = []
+        cases.append(("missing-gitee", [("github-update.json", github)], "Gitee"))
+        cases.append(("missing-github-manifest", [("gitee-update.json", gitee)],
+                      "GitHub update.json"))
+        cases.append(("missing-all-manifests", [], "GitHub update.json"))
+        cases.append(("notes-only", [("notes-only", {
+            "version": "1.1.40", "notes": CANDIDATE_NOTE})], "assets"))
+
+        no_server = copy.deepcopy(github)
+        del no_server["server_package"]
+        cases.append(("github-missing-server-package", [("changed", no_server)],
+                      "缺少字段"))
+
+        evil_url = copy.deepcopy(github)
+        evil_url["assets"]["AdbForwardTeam.exe"]["url"] = "https://evil.example/team.exe"
+        cases.append(("untrusted-url", [("changed", evil_url)], "受信任"))
+
+        short_hash = copy.deepcopy(github)
+        short_hash["assets"]["AdbForwardTeam.exe"]["sha256"] = "a" * 63
+        cases.append(("truncated-hash", [("changed", short_hash)], "64 位"))
+
+        zero_size = copy.deepcopy(github)
+        zero_size["assets"]["AdbForwardAdmin.exe"]["size"] = 0
+        cases.append(("zero-size", [("changed", zero_size)], "大小"))
+
+        wrong_part_url = copy.deepcopy(gitee)
+        wrong_part_url["assets"]["AdbForwardTeam.exe"]["parts"][1]["url"] = (
+            "https://gitee.com/evil/release-assets/AdbForwardTeam.zip.part002")
+        cases.append(("untrusted-part-url", [("changed", wrong_part_url)], "权威地址"))
+
+        wrong_part_sum = copy.deepcopy(gitee)
+        wrong_part_sum["assets"]["AdbForwardTeam.exe"]["archive_size"] += 1
+        cases.append(("parts-size-mismatch", [("changed", wrong_part_sum)],
+                      "分片总大小"))
+
+        wrong_archive_member = copy.deepcopy(gitee)
+        wrong_archive_member["assets"]["AdbForwardAdmin.exe"]["archive_member"] = "other.exe"
+        cases.append(("wrong-archive-member", [("changed", wrong_archive_member)],
+                      "archive_member"))
+
+        cross_mismatch = copy.deepcopy(gitee)
+        cross_mismatch["assets"]["AdbForwardTeam.exe"]["sha256"] = "0" * 64
+        cases.append(("cross-channel-hash-mismatch", [("github", github),
+                      ("changed", cross_mismatch)], "不一致"))
+
+        for label, supplied, expected in cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(
+                        verify_release_notes.VerificationError, expected):
+                    verify_release_notes.verify_release(
+                        "1.1.40", github_releases=[("actual-release", release)],
+                        manifests=supplied)
 
     def test_post_release_cli_reads_actual_release_and_manifest_files(self):
         with tempfile.TemporaryDirectory(prefix="adbtool-verify-") as folder:
-            dist = self._fake_dist(folder)
-            manifest_path = release_manifest.build_manifest(
-                "owner/repo", "v1.1.40", "1.1.40", dist)
+            github_path = Path(folder) / "github-update.json"
+            gitee_path = Path(folder) / "gitee-update.json"
+            github_path.write_text(json.dumps(
+                self._github_manifest(CANDIDATE_NOTE), ensure_ascii=False), encoding="utf-8")
+            gitee_path.write_text(json.dumps(
+                self._gitee_manifest(CANDIDATE_NOTE), ensure_ascii=False), encoding="utf-8")
             release_path = Path(folder) / "release.json"
             release_path.write_text(json.dumps({
                 "tagName": "v1.1.40", "body": CANDIDATE_NOTE,
                 "isDraft": False, "isPrerelease": False,
             }, ensure_ascii=False), encoding="utf-8")
+            arguments = [sys.executable, str(ROOT / "verify_release_notes.py"),
+                         "--version", "1.1.40",
+                         "--require-github-release", "--require-github-manifest",
+                         "--require-gitee-manifest",
+                         "--github-release-json", str(release_path),
+                         "--manifest", str(github_path), "--manifest", str(gitee_path)]
             completed = subprocess.run(
-                [sys.executable, str(ROOT / "verify_release_notes.py"),
-                 "--version", "1.1.40", "--require-github",
-                 "--github-release-json", str(release_path),
-                 "--manifest", str(manifest_path)],
+                arguments,
                 cwd=ROOT, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
-            self.assertIn("更新说明一致", completed.stdout)
+            self.assertIn("完整发布描述/清单", completed.stdout)
             self.assertIn(CANDIDATE_NOTE, completed.stdout)
+            partial = subprocess.run(
+                [sys.executable, str(ROOT / "verify_release_notes.py"),
+                 "--version", "1.1.40", "--github-release-json", str(release_path),
+                 "--manifest", str(github_path)],
+                cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=30)
+            self.assertNotEqual(partial.returncode, 0)
+            self.assertIn("Gitee", partial.stderr)
 
     def test_update_dialog_shows_the_complete_manifest_note_verbatim(self):
         class IgnoredSignal:

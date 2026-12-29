@@ -104,5 +104,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot read published GitHub Release description" }
           gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern update.json --dir $verifyDir --clobber
           if ($LASTEXITCODE -ne 0) { throw "Cannot download published update.json" }
-          python verify_release_notes.py --version $version --require-github --github-release-json (Join-Path $verifyDir "release.json") --manifest (Join-Path $verifyDir "update.json")
+          python verify_release_notes.py --version $version --require-github-release --require-github-manifest --github-release-json (Join-Path $verifyDir "release.json") --manifest (Join-Path $verifyDir "update.json")
           if ($LASTEXITCODE -ne 0) { throw "Post-release update-note verification failed" }

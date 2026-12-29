@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import QApplication, QDialog
 
 import team_admin
 import team_client
+import team_config
 from server_profile_dialog import ServerProfileDialog
+from unittest import mock
 
 
 CLIENT_VALUES = {
@@ -511,6 +513,152 @@ class ServerConfigurationQtTests(unittest.TestCase):
     def test_admin_failed_write_keeps_dialog_and_input_open(self):
         self._assert_failed_write_stays_open(
             team_admin, self.folder / "admin-failure.json", True)
+
+    def _assert_real_atomic_failure(self, module, path, admin, phase):
+        original_profile = {
+            "host": "old-atomic.example.test", "name": "Original Atomic Config",
+            "ssh_user": "original-user", "password": module.protect_secret("old-secret"),
+            "ssh_port": 22, "api_port": 8000,
+            "service_dir": "/a/long/original/service/directory/for/byte-preservation",
+            "key": "/keys/original/private-key-path/for/byte-preservation",
+            "adb": "/original/adb/path/for/preservation",
+            "fingerprint": "SHA256:original-fingerprint-for-byte-preservation",
+            "save_credentials": True,
+        }
+        module.save_config({"servers": [original_profile], "active": 0, "keys": {},
+                            "options": {}, "padding": ["preserve-this-configuration"] * 6},
+                           path)
+        original_bytes = path.read_bytes()
+        self.assertGreater(len(original_bytes), 800)
+        loaded = module.load_config(path)
+        window = (self._admin_window(path, loaded) if admin
+                  else self._client_window(path))
+        if not admin:
+            window.cfg = loaded
+            window.options = window.cfg["options"]
+            window.refresh_profiles()
+        values = dict(ADMIN_VALUES if admin else CLIENT_VALUES)
+        values["host"] = "new-atomic.example.test"
+        calls = []
+        original_save = module.save_config
+
+        def counted_save(config, destination):
+            calls.append(destination)
+            return original_save(config, destination)
+
+        module.save_config = counted_save
+        message = "simulated I/O interruption during %s" % phase
+        fault = (mock.patch.object(team_config.os, "fsync",
+                                   side_effect=OSError(message)) if phase == "fsync"
+                 else mock.patch.object(team_config.os, "replace",
+                                        side_effect=OSError(message)))
+        try:
+            def enter_and_fail(dialog, observed):
+                self._fill(dialog, values, True)
+                before = dialog.raw_profile()
+                with fault:
+                    QTest.keyClick(dialog.fields["host"], Qt.Key.Key_Return)
+                observed["still_visible"] = dialog.isVisible()
+                observed["saved"] = dialog.saved
+                observed["input_unchanged"] = dialog.raw_profile() == before
+                observed["error"] = dialog.error_label.text()
+                observed["disk_bytes"] = path.read_bytes()
+                observed["temporary"] = [
+                    item.name for item in path.parent.iterdir()
+                    if item.name.startswith(".%s." % path.name)
+                ]
+                dialog.cancel_button.click()
+
+            operation = lambda: window.edit_profile(0)
+            observed = self._run_modal(operation, enter_and_fail)
+        finally:
+            module.save_config = original_save
+        self.assertTrue(observed["still_visible"])
+        self.assertFalse(observed["saved"])
+        self.assertTrue(observed["input_unchanged"])
+        self.assertIn("保存服务器配置失败", observed["error"])
+        self.assertIn(message, observed["error"])
+        self.assertEqual(observed["disk_bytes"], original_bytes)
+        self.assertEqual(observed["temporary"], [])
+        self.assertEqual(path.read_bytes(), original_bytes)
+        self.assertEqual(module.load_config(path)["servers"][0],
+                         team_config.normalize_config(loaded)["servers"][0])
+        self.assertEqual(window.cfg["servers"][0], loaded["servers"][0])
+        self.assertEqual(len(calls), 1)
+
+    def test_client_real_midwrite_fsync_and_replace_failures_preserve_config(self):
+        for phase in ("fsync", "replace"):
+            with self.subTest(phase=phase):
+                self._assert_real_atomic_failure(
+                    team_client, self.folder / ("client-atomic-%s.json" % phase),
+                    False, phase)
+
+    def test_admin_real_midwrite_fsync_and_replace_failures_preserve_config(self):
+        for phase in ("fsync", "replace"):
+            with self.subTest(phase=phase):
+                self._assert_real_atomic_failure(
+                    team_admin, self.folder / ("admin-atomic-%s.json" % phase),
+                    True, phase)
+
+    def test_atomic_writer_preserves_old_bytes_for_write_flush_fsync_and_replace(self):
+        path = self.folder / "atomic-writer.json"
+        old = {"servers": [{"host": "old.example.test", "name": "old",
+                            "ssh_user": "old", "password": "discard",
+                            "save_credentials": True}],
+               "active": 0, "keys": {}, "options": {},
+               "padding": ["old-byte-preservation"] * 30}
+        new = {"servers": [{"host": "new.example.test", "name": "new",
+                            "ssh_user": "new", "password": "discard",
+                            "save_credentials": True}],
+               "active": 0, "keys": {}, "options": {}}
+        team_config.save_config(old, path)
+        old_bytes = path.read_bytes()
+        real_fdopen = os.fdopen
+
+        class InterruptingStream:
+            def __init__(self, stream, phase):
+                self.stream = stream
+                self.phase = phase
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def write(self, payload):
+                if self.phase == "write":
+                    self.stream.write(payload[:37])
+                    self.stream.flush()
+                    raise OSError("interrupted after 37 bytes")
+                return self.stream.write(payload)
+
+            def flush(self):
+                if self.phase == "flush":
+                    raise OSError("interrupted during flush")
+                return self.stream.flush()
+
+            def fileno(self):
+                return self.stream.fileno()
+
+        for phase in ("write", "flush", "fsync", "replace"):
+            with self.subTest(phase=phase):
+                if phase in ("write", "flush"):
+                    def interrupted_fdopen(descriptor, *args, **kwargs):
+                        return InterruptingStream(real_fdopen(descriptor, *args, **kwargs), phase)
+                    context = mock.patch.object(team_config.os, "fdopen", interrupted_fdopen)
+                elif phase == "fsync":
+                    context = mock.patch.object(team_config.os, "fsync",
+                                                side_effect=OSError("interrupted during fsync"))
+                else:
+                    context = mock.patch.object(team_config.os, "replace",
+                                                side_effect=OSError("interrupted during replace"))
+                with context:
+                    with self.assertRaises(OSError):
+                        team_config.save_config(new, path)
+                self.assertEqual(path.read_bytes(), old_bytes)
+                self.assertEqual(sorted(item.name for item in self.folder.iterdir()),
+                                 ["atomic-writer.json"])
 
 
 if __name__ == "__main__":
