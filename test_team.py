@@ -61,14 +61,23 @@ class MemoryResponse:
 
 def server_package_bytes(version="2.4.0", server_code="new-good", service=None,
                          extra=None):
+    def fixed_entry(name, value):
+        info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3
+        info.external_attr = 0o600 << 16
+        archive.writestr(info, value)
+
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("team_server.py", server_code)
-        archive.writestr("team_service.py", service or 'RELEASE = "%s"\n' % version)
-        archive.writestr("ai_adb.py", "new-good")
-        archive.writestr("README.md", "new-good")
+        # Identical logical fixtures must have stable bytes regardless of the
+        # wall-clock second when a test builds two releases for cache keys.
+        fixed_entry("team_server.py", server_code)
+        fixed_entry("team_service.py", service or 'RELEASE = "%s"\n' % version)
+        fixed_entry("ai_adb.py", "new-good")
+        fixed_entry("README.md", "new-good")
         for name, value in (extra or {}).items():
-            archive.writestr(name, value)
+            fixed_entry(name, value)
     return output.getvalue()
 
 
