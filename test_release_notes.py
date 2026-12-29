@@ -163,13 +163,98 @@ class ReleaseNotesGateTests(unittest.TestCase):
             validated = delivery_evidence.validate_manifest(wrong)
             with self.subTest(name=name, mode="manifest-mutation"):
                 with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
-                                            "缺少或篡改"):
+                                            "篡改|绑定|缺少"):
                     delivery_evidence.validate_evidence(evidence, validated)
             mutated_evidence = evidence.replace(actual, replacement)
             with self.subTest(name=name, mode="evidence-mutation"):
                 with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
-                                            "缺少或篡改"):
+                                            "篡改|绑定|缺少"):
                     delivery_evidence.validate_evidence(mutated_evidence, manifest)
+
+    def test_delivery_manifest_rejects_bool_float_numeric_and_wrong_versions(self):
+        manifest = delivery_evidence.load_manifest()
+        self.assertIs(type(manifest["schema"]), int)
+        self.assertIs(type(manifest["application_version"]), str)
+        self.assertIs(type(manifest["proposed_update_version"]), str)
+        self.assertEqual(manifest["application_version"], "1.1.39")
+        self.assertEqual(manifest["proposed_update_version"], "1.1.40")
+
+        for value in (False, True, 0, 2, 1.0, "1", None, [], {}):
+            mutated = copy.deepcopy(manifest)
+            mutated["schema"] = value
+            with self.subTest(field="schema", value=value):
+                with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                            "schema"):
+                    delivery_evidence.validate_manifest(mutated)
+
+        version_cases = {
+            "application_version": (
+                "", "1", "1.1.x", "v1.1.39", "1..40", "1.1.38", "1.1.40",
+                1.139, 1.14, 1.0, True, False, None, [], {}),
+            "proposed_update_version": (
+                "", "1", "1.1.x", "v1.1.40", "1..40", "1.1.39", "1.1.41",
+                1.14, 1.40, 1.0, True, False, None, [], {}),
+        }
+        for field, values in version_cases.items():
+            for value in values:
+                mutated = copy.deepcopy(manifest)
+                mutated[field] = value
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(delivery_evidence.DeliveryEvidenceError):
+                        delivery_evidence.validate_manifest(mutated)
+
+        for name in delivery_evidence.ARTIFACTS:
+            for field, value in (("sha256", 123), ("sha256", True),
+                                 ("sha256", None), ("sha256", []),
+                                 ("size", True), ("size", 1.0), ("size", "12")):
+                mutated = copy.deepcopy(manifest)
+                mutated["artifacts"][name][field] = value
+                with self.subTest(name=name, field=field, value=value):
+                    with self.assertRaises(delivery_evidence.DeliveryEvidenceError):
+                        delivery_evidence.validate_manifest(mutated)
+
+    def test_delivery_evidence_rejects_swaps_duplicates_extensions_and_moves(self):
+        manifest = delivery_evidence.load_manifest()
+        evidence = (ROOT / "ENTER_SAVE_UPDATE.md").read_text(encoding="utf-8")
+        team_hash = manifest["artifacts"]["AdbForwardTeam.exe"]["sha256"]
+        admin_hash = manifest["artifacts"]["AdbForwardAdmin.exe"]["sha256"]
+        team_row = next(line for line in evidence.splitlines()
+                        if line.startswith("|") and "/dist/AdbForwardTeam.exe" in line
+                        and team_hash in line)
+        admin_row = next(line for line in evidence.splitlines()
+                         if line.startswith("|") and "/dist/AdbForwardAdmin.exe" in line
+                         and admin_hash in line)
+
+        swapped = evidence.replace(team_hash, "__TEAM_DIGEST__").replace(
+            admin_hash, team_hash).replace("__TEAM_DIGEST__", admin_hash)
+        moved_rows = evidence.replace(team_row, "__TEAM_ROW__").replace(
+            admin_row, team_row).replace("__TEAM_ROW__", admin_row)
+        cases = {
+            "swap-digests": swapped,
+            "move-rows": moved_rows,
+            "duplicate-row": evidence.replace(team_row, team_row + "\n" + team_row),
+            "repeat-token-outside-table": evidence + "\n" + team_hash,
+            "duplicate-team-token-in-admin-row": evidence.replace(admin_hash, team_hash),
+        }
+        for name, digest in (("AdbForwardTeam.exe", team_hash),
+                             ("AdbForwardAdmin.exe", admin_hash),
+                             ("adb-team-server.zip",
+                              manifest["artifacts"]["adb-team-server.zip"]["sha256"])):
+            replacement = ("0" if digest[0] != "0" else "1") + digest[1:]
+            cases.update({
+                name + "-63-hex": evidence.replace(digest, digest[:-1]),
+                name + "-65-hex-suffix0": evidence.replace(digest, digest + "0"),
+                name + "-66-hex-suffix00": evidence.replace(digest, digest + "00"),
+                name + "-prefix-hex-a": evidence.replace(digest, "a" + digest),
+                name + "-prefix-nonhex-x": evidence.replace(digest, "x" + digest),
+                name + "-suffix-nonhex-z": evidence.replace(digest, digest + "z"),
+                name + "-uppercase": evidence.replace(digest, digest.upper()),
+                name + "-wrong-valid64": evidence.replace(digest, replacement),
+            })
+        for label, mutated in cases.items():
+            with self.subTest(mutation=label):
+                with self.assertRaises(delivery_evidence.DeliveryEvidenceError):
+                    delivery_evidence.validate_evidence(mutated, manifest)
 
     def test_crlf_materialization_normalizes_to_pinned_canonical_lf_blob(self):
         attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
