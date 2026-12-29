@@ -1,0 +1,5 @@
+# These canonical files are reviewed as LF bytes and hashed without checkout EOL translation.
+release_notes.json text eol=lf
+release_history.json text eol=lf
+release_notes.py text eol=lf
+ENTER_SAVE_UPDATE.md text eol=lf

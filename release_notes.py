@@ -44,6 +44,22 @@ def note_sha256(note):
     return hashlib.sha256(str(note).encode("utf-8")).hexdigest()
 
 
+def canonical_lf_bytes(content):
+    """Return the canonical LF representation; reject bare CR ambiguity."""
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    if not isinstance(content, bytes):
+        raise ReleaseNotesError("规范 LF 内容必须是文本或 UTF-8 bytes")
+    normalized = content.replace(b"\r\n", b"\n")
+    if b"\r" in normalized:
+        raise ReleaseNotesError("规范 LF 内容包含未成对的 CR 控制字符")
+    return normalized
+
+
+def canonical_lf_sha256(content):
+    return hashlib.sha256(canonical_lf_bytes(content)).hexdigest()
+
+
 def verify_note_digest(version, note, expected_digest):
     version = normalize_version(version)
     expected = str(expected_digest or "")

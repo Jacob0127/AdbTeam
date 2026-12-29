@@ -29,6 +29,8 @@ Read-only offscreen reproduction used real `QTest.keyClick` Return events on all
 
 That text is 45 Unicode characters and 133 UTF-8 bytes. Its verified SHA-256 without a trailing newline is `4600c2b822fdce81a261eea4dd5c6878232c9f772d52a845ddfa3ee5aad72541`. Repository user-facing prose is Chinese; no separately maintained English summary or translation is present. The gate is a developer release-process rule documented in README, so no mechanism sentence is appended to the end-user note.
 
+Checkout EOL is an explicit contract, not an accident of local Git configuration. `.gitattributes` forces `eol=lf` for `release_notes.json`, `release_history.json`, `release_notes.py`, and this evidence file even when `core.autocrlf=true`. The evidence-hash self-test still requires the reviewed metadata bytes and fixed `35e6b9b291eebbacaedbf309e89b328aa82770a2bfe64ec2f6e3d5e9aeba58be` SHA-256, but it first converts CRLF materialization to LF and rejects lone CR. Its regression turns the canonical 588-byte LF JSON into a simulated 592-byte CRLF checkout, proves normalization restores the same 588-byte LF bytes/hash, and proves a content change or fixed-hash mismatch fails rather than being normalized away.
+
 Every projection uses this source:
 
 - GitHub Release body: `.github/workflows/release.yml` resolves `release_notes.require_update_notes(APP_VERSION)` and passes `--notes $notes` to `gh release create`. `--generate-notes` and the old inline literal are removed.
@@ -51,7 +53,7 @@ For proposed v1.1.40, the GitHub body is the exact note above. Both update.json 
 5. For both applications, one ordinary Enter writes once; synthetic auto-repeat press/release does not write; re-entrant `submit()` and a default Save click during persistence do not add a write; calls after acceptance are ignored. Save is default and Cancel is not.
 6. Both applications drive the real atomic writer through actual `os.fsync` failure and actual `os.replace` failure after a valid old config exists. The dialog stays open, inline error is visible, input/memory are unchanged, old bytes are identical and valid, and no temporary file remains. A direct writer test interrupts real write after 37 bytes, real flush, fsync, and replace in turn; every case preserves old bytes and cleans the temp.
 
-`test_release_notes.py` contributes 15 tests for the authoritative source, fixed digest transcription, evidence/artifact hash transcription consistency, historical v1.1.38/v1.1.39 reuse rejection, rejection matrix, matching complete GitHub/Gitee projections, a real publisher run against a local bare Git remote, version/build mismatch refusal, client normalization refusal, verbatim prompt, and strict full-channel post-release verification.
+`test_release_notes.py` contributes 16 tests for the authoritative source, fixed digest transcription, canonical-LF checkout normalization, evidence/artifact hash transcription consistency, historical v1.1.38/v1.1.39 reuse rejection, rejection matrix, matching complete GitHub/Gitee projections, a real publisher run against a local bare Git remote, version/build mismatch refusal, client normalization refusal, verbatim prompt, and strict full-channel post-release verification.
 
 ## Final candidate verification
 

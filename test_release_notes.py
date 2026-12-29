@@ -26,6 +26,12 @@ CANDIDATE_NOTE = (
 VERIFIED_CANDIDATE_SHA256 = (
     "4600c2b822fdce81a261eea4dd5c6878232c9f772d52a845ddfa3ee5aad72541"
 )
+VERIFIED_METADATA_LF_SHA256 = (
+    "35e6b9b291eebbacaedbf309e89b328aa82770a2bfe64ec2f6e3d5e9aeba58be"
+)
+VERIFIED_HISTORY_LF_SHA256 = (
+    "23afc15b7a518aba6ad41cb16215fc654ffb793d03eed88aabf9074f112a0623"
+)
 
 
 class ReleaseNotesGateTests(unittest.TestCase):
@@ -66,16 +72,45 @@ class ReleaseNotesGateTests(unittest.TestCase):
     def test_evidence_hash_transcriptions_match_canonical_source_and_artifacts(self):
         evidence = (ROOT / "ENTER_SAVE_UPDATE.md").read_text(encoding="utf-8")
         self.assertIn(VERIFIED_CANDIDATE_SHA256, evidence)
-        metadata_hash = hashlib.sha256(
-            (ROOT / "release_notes.json").read_bytes()).hexdigest()
+        metadata_hash = release_notes.canonical_lf_sha256(
+            (ROOT / "release_notes.json").read_bytes())
         self.assertEqual(len(metadata_hash), 64)
+        self.assertEqual(metadata_hash, VERIFIED_METADATA_LF_SHA256)
         self.assertIn(metadata_hash, evidence)
+        history_hash = release_notes.canonical_lf_sha256(
+            (ROOT / "release_history.json").read_bytes())
+        self.assertEqual(history_hash, VERIFIED_HISTORY_LF_SHA256)
+        self.assertIn(history_hash, evidence)
         for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe", "adb-team-server.zip"):
             artifact = ROOT / "dist" / name
             if artifact.is_file():
                 digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
                 self.assertEqual(len(digest), 64)
                 self.assertIn(digest, evidence)
+
+    def test_crlf_materialization_normalizes_to_pinned_canonical_lf_blob(self):
+        attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        for contract in ("release_notes.json text eol=lf",
+                         "release_history.json text eol=lf",
+                         "release_notes.py text eol=lf",
+                         "ENTER_SAVE_UPDATE.md text eol=lf"):
+            self.assertIn(contract, attributes)
+        source = release_notes.canonical_lf_bytes(
+            (ROOT / "release_notes.json").read_bytes())
+        self.assertEqual(len(source), 588)
+        simulated_crlf = source.replace(b"\n", b"\r\n")
+        self.assertEqual(len(simulated_crlf), 592)
+        normalized = release_notes.canonical_lf_bytes(simulated_crlf)
+        self.assertEqual(normalized, source)
+        self.assertEqual(len(normalized), 588)
+        self.assertEqual(release_notes.canonical_lf_sha256(simulated_crlf),
+                         VERIFIED_METADATA_LF_SHA256)
+        corrupted = release_notes.canonical_lf_bytes(
+            simulated_crlf.replace(b'"1.1.40"', b'"1.1.41"'))
+        self.assertNotEqual(
+            hashlib.sha256(corrupted).hexdigest(), VERIFIED_METADATA_LF_SHA256)
+        with self.assertRaisesRegex(release_notes.ReleaseNotesError, "未成对"):
+            release_notes.canonical_lf_sha256(b'{"broken\rvalue": true}')
 
     def test_pinned_history_rejects_reused_v1138_and_v1139_text(self):
         history = release_notes.load_release_history()
