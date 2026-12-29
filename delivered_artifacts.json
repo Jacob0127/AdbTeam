@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "application_version": "1.1.39",
+  "proposed_update_version": "1.1.40",
+  "artifacts": {
+    "AdbForwardTeam.exe": {
+      "size": 41202291,
+      "sha256": "b6572d48ed9e16f5e3263354447bf062754817f609abf1bdd7111cd3fd8e6d62"
+    },
+    "AdbForwardAdmin.exe": {
+      "size": 41164506,
+      "sha256": "4b2af34c63ef2edcd83a8c5640f8f8378e1b648219ab77eafee4de372af02272"
+    },
+    "adb-team-server.zip": {
+      "size": 30878,
+      "sha256": "7e8ba4e2bafda8fa1c84c4844543da069eb8245008fdd2c7edfbb5aa7eacf5fb"
+    }
+  }
+}

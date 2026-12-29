@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import publish_gitee_assets
+import delivery_evidence
 import release_manifest
 import release_notes
 import team_update
@@ -71,6 +72,10 @@ class ReleaseNotesGateTests(unittest.TestCase):
 
     def test_evidence_hash_transcriptions_match_canonical_source_and_artifacts(self):
         evidence = (ROOT / "ENTER_SAVE_UPDATE.md").read_text(encoding="utf-8")
+        manifest = delivery_evidence.load_manifest()
+        self.assertEqual(manifest["application_version"], APP_VERSION)
+        self.assertEqual(manifest["proposed_update_version"], "1.1.40")
+        delivery_evidence.validate_evidence(evidence, manifest)
         self.assertIn(VERIFIED_CANDIDATE_SHA256, evidence)
         metadata_hash = release_notes.canonical_lf_sha256(
             (ROOT / "release_notes.json").read_bytes())
@@ -81,18 +86,98 @@ class ReleaseNotesGateTests(unittest.TestCase):
             (ROOT / "release_history.json").read_bytes())
         self.assertEqual(history_hash, VERIFIED_HISTORY_LF_SHA256)
         self.assertIn(history_hash, evidence)
-        for name in ("AdbForwardTeam.exe", "AdbForwardAdmin.exe", "adb-team-server.zip"):
-            artifact = ROOT / "dist" / name
-            if artifact.is_file():
-                digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-                self.assertEqual(len(digest), 64)
-                self.assertIn(digest, evidence)
+        if delivery_evidence.delivered_mode():
+            observations = delivery_evidence.inspect_artifacts(
+                ROOT / "dist", manifest, require_delivery_match=True)
+            self.assertTrue(all(item["matches_delivery"]
+                                for item in observations.values()))
+        # Normal mode is an independent build/rebuild. PackagedAssetTests
+        # validates its selftests, manifest shape, and trimmed runtime; bytes
+        # from PyInstaller/ZIP wrappers are explicitly allowed to differ from
+        # the historical delivered set.
+
+    def test_delivery_rebuild_and_strict_modes_accept_only_the_right_bytes(self):
+        for value in ("", "0", "independent"):
+            self.assertFalse(delivery_evidence.delivered_mode(
+                {delivery_evidence.VERIFY_ENV: value}))
+        for value in ("1", "delivered", "strict"):
+            self.assertTrue(delivery_evidence.delivered_mode(
+                {delivery_evidence.VERIFY_ENV: value}))
+        with self.assertRaises(delivery_evidence.DeliveryEvidenceError):
+            delivery_evidence.delivered_mode({delivery_evidence.VERIFY_ENV: "maybe"})
+
+        delivered_bytes = b"historical delivered bytes"
+        rebuilt_bytes = b"independent rebuilt bytes"
+        fixture = {
+            "schema": 1, "application_version": "1.1.39",
+            "proposed_update_version": "1.1.40",
+            "artifacts": {
+                name: {"size": len(delivered_bytes),
+                       "sha256": hashlib.sha256(delivered_bytes).hexdigest()}
+                for name in delivery_evidence.ARTIFACTS
+            },
+        }
+        manifest = delivery_evidence.validate_manifest(fixture)
+        with tempfile.TemporaryDirectory(prefix="adbtool-artifact-mode-") as folder:
+            dist = Path(folder)
+            for name in delivery_evidence.ARTIFACTS:
+                (dist / name).write_bytes(delivered_bytes)
+            strict = delivery_evidence.inspect_artifacts(
+                dist, manifest, require_delivery_match=True)
+            self.assertTrue(all(item["matches_delivery"] for item in strict.values()))
+
+            for name in delivery_evidence.ARTIFACTS:
+                (dist / name).write_bytes(rebuilt_bytes)
+            independent = delivery_evidence.inspect_artifacts(
+                dist, manifest, require_delivery_match=False)
+            self.assertTrue(all(not item["matches_delivery"]
+                                for item in independent.values()))
+            for item in independent.values():
+                self.assertEqual(len(item["sha256"]), 64)
+            with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                        "不匹配已交付字节"):
+                delivery_evidence.inspect_artifacts(
+                    dist, manifest, require_delivery_match=True)
+            (dist / "AdbForwardTeam.exe").unlink()
+            with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                        "缺少交付产物"):
+                delivery_evidence.inspect_artifacts(
+                    dist, manifest, require_delivery_match=False)
+
+    def test_delivery_hash_mutations_and_truncated_transcriptions_fail(self):
+        manifest = delivery_evidence.load_manifest()
+        evidence = (ROOT / "ENTER_SAVE_UPDATE.md").read_text(encoding="utf-8")
+        delivery_evidence.validate_evidence(evidence, manifest)
+        for name in delivery_evidence.ARTIFACTS:
+            actual = manifest["artifacts"][name]["sha256"]
+            for bad in (actual[:-1], actual.upper()):
+                mutated = copy.deepcopy(manifest)
+                mutated["artifacts"][name]["sha256"] = bad
+                with self.subTest(name=name, bad=bad):
+                    with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                                "64 位"):
+                        delivery_evidence.validate_manifest(mutated)
+            wrong = copy.deepcopy(manifest)
+            replacement = ("0" if actual[0] != "0" else "1") + actual[1:]
+            wrong["artifacts"][name]["sha256"] = replacement
+            validated = delivery_evidence.validate_manifest(wrong)
+            with self.subTest(name=name, mode="manifest-mutation"):
+                with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                            "缺少或篡改"):
+                    delivery_evidence.validate_evidence(evidence, validated)
+            mutated_evidence = evidence.replace(actual, replacement)
+            with self.subTest(name=name, mode="evidence-mutation"):
+                with self.assertRaisesRegex(delivery_evidence.DeliveryEvidenceError,
+                                            "缺少或篡改"):
+                    delivery_evidence.validate_evidence(mutated_evidence, manifest)
 
     def test_crlf_materialization_normalizes_to_pinned_canonical_lf_blob(self):
         attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
         for contract in ("release_notes.json text eol=lf",
                          "release_history.json text eol=lf",
                          "release_notes.py text eol=lf",
+                         "delivered_artifacts.json text eol=lf",
+                         "delivery_evidence.py text eol=lf",
                          "ENTER_SAVE_UPDATE.md text eol=lf"):
             self.assertIn(contract, attributes)
         source = release_notes.canonical_lf_bytes(

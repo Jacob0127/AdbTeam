@@ -2,4 +2,6 @@
 release_notes.json text eol=lf
 release_history.json text eol=lf
 release_notes.py text eol=lf
+delivered_artifacts.json text eol=lf
+delivery_evidence.py text eol=lf
 ENTER_SAVE_UPDATE.md text eol=lf

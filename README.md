@@ -336,6 +336,16 @@ python -m PyInstaller --noconfirm AdbForwardAdmin.spec
 python -m zipfile -c dist\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md
 ```
 
+PyInstaller 生成的 EXE 和 ZIP 容器不保证逐字节可复现；独立重建只需通过结构、裁剪、隔离自测和打包测试，不能把重建哈希当成历史已交付哈希。`delivered_artifacts.json` 固定记录当前候选三个交付文件的大小与 SHA-256，普通测试只核对清单格式、说明证据转录和正常重建行为。若要在交付前严格核对“实际磁盘文件就是清单声明的交付字节”，显式启用严格模式；缺文件、大小或任一 SHA-256 不同都会失败而不是跳过：
+
+```powershell
+$env:ADB_VERIFY_DELIVERED_ARTIFACTS = "delivered"
+python test_release_notes.py
+Remove-Item Env:ADB_VERIFY_DELIVERED_ARTIFACTS
+```
+
+环境变量接受 `0`/`independent`（普通独立重建）或 `1`/`delivered`/`strict`（严格交付字节核验），其他值失败。新版本正式重建交付时必须在获授权发布前更新该清单和证据转录。
+
 ## 安全说明
 
 - 管理端口和 ADB 端口只监听服务器 `127.0.0.1`。
