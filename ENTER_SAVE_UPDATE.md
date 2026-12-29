@@ -79,7 +79,7 @@ Final candidate artifacts:
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardTeam.exe` | 41,202,752 | `f4575c8ea5c86a74551876aefc4f14ac7973bb476c0f6342fd870bbfdb278` |
+| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardTeam.exe` | 41,202,752 | `f4575c8ea1995c86a74551876aefc4f14ac7973bb476c0f6342fd870bbfdb278` |
 | `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardAdmin.exe` | 41,163,418 | `9f58e0b5aefbdacd7b722b587d7677a6b61f791746e34c13eb78b9a4388384d5` |
 | `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/adb-team-server.zip` | 30,475 | `12468938ec6cfd2b06763d030f272629500ae8b4fc0ddff42e623d7ba3152829` |
 
