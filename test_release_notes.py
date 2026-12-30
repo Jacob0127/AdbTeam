@@ -31,7 +31,7 @@ VERIFIED_METADATA_LF_SHA256 = (
     "35e6b9b291eebbacaedbf309e89b328aa82770a2bfe64ec2f6e3d5e9aeba58be"
 )
 VERIFIED_HISTORY_LF_SHA256 = (
-    "23afc15b7a518aba6ad41cb16215fc654ffb793d03eed88aabf9074f112a0623"
+    "9fbd5945921e1538a2f3b8c17450d37bc9f5aaed36dde4714c4e7efdc8533681"
 )
 
 
@@ -109,7 +109,7 @@ class ReleaseNotesGateTests(unittest.TestCase):
         delivered_bytes = b"historical delivered bytes"
         rebuilt_bytes = b"independent rebuilt bytes"
         fixture = {
-            "schema": 1, "application_version": "1.1.39",
+            "schema": 1, "application_version": "1.1.40",
             "proposed_update_version": "1.1.40",
             "artifacts": {
                 name: {"size": len(delivered_bytes),
@@ -176,7 +176,7 @@ class ReleaseNotesGateTests(unittest.TestCase):
         self.assertIs(type(manifest["schema"]), int)
         self.assertIs(type(manifest["application_version"]), str)
         self.assertIs(type(manifest["proposed_update_version"]), str)
-        self.assertEqual(manifest["application_version"], "1.1.39")
+        self.assertEqual(manifest["application_version"], "1.1.40")
         self.assertEqual(manifest["proposed_update_version"], "1.1.40")
 
         for value in (False, True, 0, 2, 1.0, "1", None, [], {}):
@@ -189,7 +189,7 @@ class ReleaseNotesGateTests(unittest.TestCase):
 
         version_cases = {
             "application_version": (
-                "", "1", "1.1.x", "v1.1.39", "1..40", "1.1.38", "1.1.40",
+                "", "1", "1.1.x", "v1.1.40", "1..40", "1.1.38", "1.1.39", "1.1.41",
                 1.139, 1.14, 1.0, True, False, None, [], {}),
             "proposed_update_version": (
                 "", "1", "1.1.x", "v1.1.40", "1..40", "1.1.39", "1.1.41",
@@ -284,11 +284,13 @@ class ReleaseNotesGateTests(unittest.TestCase):
 
     def test_pinned_history_rejects_reused_v1138_and_v1139_text(self):
         history = release_notes.load_release_history()
-        self.assertEqual(set(history), {"1.1.38", "1.1.39"})
+        self.assertEqual(set(history), {"1.1.38", "1.1.39", "1.1.40"})
         self.assertEqual(release_notes.note_sha256(history["1.1.38"]),
                          "d3ee1729763d4ac6433de3013d8fd4006022528e1fe6e4c116a075799f14a53e")
         self.assertEqual(release_notes.note_sha256(history["1.1.39"]),
                          "bef0423d0ccb7bf5a25a4abdb9e77ddfc65542225e7770bb1d80d9e80fa280fe")
+        self.assertEqual(release_notes.note_sha256(history["1.1.40"]),
+                         VERIFIED_CANDIDATE_SHA256)
         current = json.loads(release_notes.NOTES_PATH.read_text(encoding="utf-8"))
         for previous in ("1.1.38", "1.1.39"):
             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as folder:

@@ -10,7 +10,7 @@ MANIFEST_PATH = Path(__file__).with_name("delivered_artifacts.json")
 VERIFY_ENV = "ADB_VERIFY_DELIVERED_ARTIFACTS"
 ARTIFACTS = ("AdbForwardTeam.exe", "AdbForwardAdmin.exe", "adb-team-server.zip")
 HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-EXPECTED_APPLICATION_VERSION = "1.1.39"
+EXPECTED_APPLICATION_VERSION = "1.1.40"
 EXPECTED_PROPOSED_VERSION = "1.1.40"
 DELIVERY_EVIDENCE_HEADING = "Final candidate artifacts:"
 

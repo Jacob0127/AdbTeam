@@ -23,7 +23,7 @@ Read-only offscreen reproduction used real `QTest.keyClick` Return events on all
 
 ## Mandatory update note and one source
 
-`release_notes.json` is the version-controlled authoritative source. It retains the published v1.1.39 wording and stages proposed patch v1.1.40 with this exact user-facing text:
+`release_notes.json` is the version-controlled authoritative source. It retains the published v1.1.39 wording and the reviewed v1.1.40 release note with this exact user-facing text:
 
 > 客户端与管理端新增/编辑服务器配置时，按回车即可校验并保存；修复回车直接退出未保存的问题。
 
@@ -38,9 +38,9 @@ Every projection uses this source:
 - Gitee update manifest: `publish_gitee_assets.py` performs the same checks before creating a temporary repository, chunking, committing, or pushing. Gitee has no formal Release body and this publisher does not call Gitee Releases APIs; README now explicitly documents that platform/mechanism limit and requires the complete Chinese note in `release-assets/update.json.notes`, never a shortened English summary.
 - Client and admin prompts: both use `team_update.normalize_manifest` and `UpdateDialog`. The client now rejects empty or overlong notes and the generic fallback is removed. The dialog displays the complete released `notes` verbatim for both applications.
 - Post-release: `verify_release_notes.py` compares actual GitHub Release tag, body, draft/prerelease status, and actual complete GitHub/Gitee update manifests to the canonical version and text. Its default and the final delivered command require all three: a GitHub Release description, a complete GitHub `update.json`, and a complete Gitee release-assets `update.json`. It rejects notes-only/empty manifests and enforces exact top-level and asset fields, authoritative URLs, 64-digit lowercase SHA-256, positive sizes, Gitee archive member/archive hash/archive size, consecutive parts with exact URLs, part-size sum equal to archive size, and matching original asset/server-package hash/size across the GitHub and Gitee manifests. The GitHub Actions post-create step explicitly requires only its immediately available GitHub Release and GitHub manifest; it is a partial GitHub check and does not claim Gitee completion. Gitee publication is not complete until the strict combined verifier reads the public Gitee update.json; release data is never edited to match a bad projection.
-- `release_notes.py` pins reviewed 64-hex SHA-256 values for v1.1.38, v1.1.39, and proposed v1.1.40 and rejects truncated, uppercase, or wrong digest transcriptions. `release_history.json` pins the actual Git-history text/digests of v1.1.38 and v1.1.39; reusing either old literal for v1.1.40 is rejected even when the old version is no longer a registered current-note neighbor. Syntax validation still rejects unknown/malformed versions, blank or too-short notes, generic placeholders, link-only or compare-link-only text, control characters, and more than 20,000 characters.
+- `release_notes.py` pins reviewed 64-hex SHA-256 values for v1.1.38, v1.1.39, and released v1.1.40 and rejects truncated, uppercase, or wrong digest transcriptions. `release_history.json` pins the actual Git-history text/digests of v1.1.38, v1.1.39, and v1.1.40; reusing either old literal for v1.1.40 is rejected even when the old version is no longer a registered current-note neighbor. Syntax validation still rejects unknown/malformed versions, blank or too-short notes, generic placeholders, link-only or compare-link-only text, control characters, and more than 20,000 characters.
 
-For proposed v1.1.40, the GitHub body is the exact note above. Both update.json descriptions must contain `"version": "1.1.40"` and `"notes": "<the exact note above>"` plus the final GitHub/Gitee asset URLs, sizes, SHA-256 values, archive metadata, and parts generated from the final 1.1.40 binaries. Those publishable manifests are intentionally deferred to Phase 2.
+For released v1.1.40, the GitHub body is the exact note above. Both update.json descriptions must contain `"version": "1.1.40"` and `"notes": "<the exact note above>"` plus the final GitHub/Gitee asset URLs, sizes, SHA-256 values, archive metadata, and parts generated from the final 1.1.40 binaries. The final release binaries are now generated and pinned below.
 
 ## Automated acceptance mapping
 
@@ -55,53 +55,39 @@ For proposed v1.1.40, the GitHub body is the exact note above. Both update.json 
 
 `test_release_notes.py` contributes 20 tests for the authoritative source, exact JSON types and pinned versions, fixed digest transcription, canonical-LF checkout normalization, row-bound delivered-manifest/evidence transcription, swap/duplicate/extension/move rejection, independent-rebuild versus strict-delivered artifact modes, injected truncated/wrong/mutated hash rejection, historical v1.1.38/v1.1.39 reuse rejection, rejection matrix, matching complete GitHub/Gitee projections, a real publisher run against a local bare Git remote, version/build mismatch refusal, client normalization refusal, verbatim prompt, and strict full-channel post-release verification.
 
-## Final candidate verification
+## Final v1.1.40 release verification
 
-The local `python` name resolves to an unusable Store alias; verification used the installed interpreter (Python 3.14.6). In PowerShell:
+Phase 1 QA accepted commit `a62c9b17fcc7a1c7a18975bd8f596582b1bcebc5` and its embedded-v1.1.39 candidate artifacts remain immutable history. Those candidate bytes were never published or relabelled. Under explicit owner release authorization, this final release commit increments `version.py` to `1.1.40`, sets `team_service.py` `RELEASE` to `1.1.40`, keeps `release_notes.json` as the sole canonical note source, adds that already-reviewed 1.1.40 text to the pinned history, and declares only freshly built v1.1.40 bytes below.
 
-```powershell
-$py = "$env:LOCALAPPDATA\Python\bin\python.exe"
-$env:QT_QPA_PLATFORM = "offscreen"
-$env:PYTHONIOENCODING = "utf-8"
-& $py test_team.py
-& $py -m compileall -q .
-& $py -m pip check
-& $py -m PyInstaller --noconfirm AdbForwardTeam.spec
-& $py -m PyInstaller --noconfirm AdbForwardAdmin.spec
-& $py -m zipfile -c dist\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md
-```
+Pre-release commands and results (real interpreter `%LOCALAPPDATA%\\Python\\bin\\python.exe`, Python 3.14.6):
 
-- Independent-rebuild mode used a fresh detached worktree created with `git -c core.autocrlf=true worktree add --detach C:/Users/admin38/AppData/Local/Temp/adbtool-mode-rebuild-2b11b49 <commit>` with no delivered binaries copied. Both PyInstaller specs ran there to completion (86.673 s Team, 87.655 s Admin), the ZIP command exited 0, and normalization mode left `ADB_VERIFY_DELIVERED_ARTIFACTS` unset. After the QA-B33 validator fixes at d947852, normal `test_release_notes.py` passed `Ran 20 tests in 4.939s ... OK`. Three consecutive official suites on those independently rebuilt bytes: run 1 `Ran 148 tests in 52.955s` (55.899 s wall), run 2 `Ran 148 tests in 55.332s` (58.106 s wall), run 3 `Ran 148 tests in 54.654s` (57.376 s wall); all `OK (skipped=1)` and exit 0. The only skips were opt-in real ADB; packaged tests ran. A deliberately enabled strict mode on the same rebuilt bytes returned nonzero with the actual/declared Team hash mismatch, as required.
-- Explicit delivered mode used a second fresh `core.autocrlf=true` checkout at `C:/Users/admin38/AppData/Local/Temp/adbtool-mode-delivered-45ea0f7` populated with the exact delivered artifacts. Its `delivered_artifacts.json` materialized as 538 bytes LF/no CR. With `ADB_VERIFY_DELIVERED_ARTIFACTS=delivered`, `test_release_notes.py` passed `Ran 20 tests in 5.174s ... OK`; three consecutive official strict-mode suites passed: run 1 `Ran 148 tests in 52.910s` (55.642 s wall), run 2 `Ran 148 tests in 52.624s` (55.657 s wall), run 3 `Ran 148 tests in 53.190s` (56.052 s wall), all `OK (skipped=1)`.
-- Compileall exit 0 with empty output and pip check `No broken requirements found.` exit 0 in both fresh modes. The deterministic cache-fixture helper also passed five isolated repeats after its ZIP entries were pinned to fixed dates; this test-only change prevents identical logical packages from crossing a wall-clock timestamp boundary.
-- Isolated self-tests on the independently rebuilt EXEs used fresh temporary USERPROFILE/HOME/TMP/TEMP/APPDATA/LOCALAPPDATA directories, `PYTHONNOUSERSITE=1`, nonexistent old `PYTHONHOME/PYTHONPATH/_MEIPASS` paths, and `--self-test -PassThru -Wait -WindowStyle Hidden`. Native Windows: Team exit 0 (11.07 s), Admin exit 0 (11.89 s); offscreen: Team exit 0 (10.81 s), Admin exit 0 (10.81 s); temp leftovers zero. The exact delivered strict suites ran the packaged tests as well.
-- Both modes ran every prior Qt, atomic-save, port-pool, verifier, history, projection, EOL, and release regression; `test_profile_configuration.py` remains 19 tests and `test_release_notes.py` is 20. No skip, disable, relaxed length check, or timing sleep replaced the behavioral or provenance assertions.
-- QA's unchanged `independent_delivery_mode_audit.py`, pointed at the independent-rebuild checkout and d947852, passed `12/12`: all 61 structural manifest mutations, exact type/version checks, swapped Team/Admin digests, 65-hex extension, mode mappings, byte-mode separation, and trust-boundary limit checks passed.
+- `compileall -q .`: exit 0, zero output. `pip check`: `No broken requirements found.`, exit 0.
+- `PyInstaller --noconfirm AdbForwardTeam.spec`: exit 0 in 107.204 s. `PyInstaller --noconfirm AdbForwardAdmin.spec`: exit 0 in 98.230 s. `zipfile -c dist\\adb-team-server.zip team_server.py team_service.py ai_adb.py README.md`: exit 0.
+- `ADB_VERIFY_DELIVERED_ARTIFACTS=delivered python test_release_notes.py`: `Ran 20 tests in 6.938s ... OK`, exit 0.
+- Three consecutive official `test_team.py` runs on the final release tree: run 1 `Ran 148 tests in 68.427s` (71.693 s wall), run 2 `Ran 148 tests in 82.138s` (86.784 s wall), run 3 `Ran 148 tests in 82.861s` (87.513 s wall); all `OK (skipped=1)`, exit 0. Only opt-in `Integration.test_real_adb` was skipped; packaged tests ran.
+- Isolated packaged self-tests used fresh temporary USERPROFILE/HOME/TMP/TEMP/APPDATA/LOCALAPPDATA directories, `PYTHONNOUSERSITE=1`, nonexistent old `PYTHONHOME/PYTHONPATH/_MEIPASS` paths, and `--self-test -PassThru -Wait -WindowStyle Hidden`. Native Windows: Team exit 0 (27.00 s), Admin exit 0 (28.82 s). Offscreen: Team exit 0 (21.35 s), Admin exit 0 (16.93 s). Isolated temp leftovers were zero.
+- Local GitHub manifest generation `release_manifest.py --version 1.1.40 --tag v1.1.40 --repository Jacob0127/AdbTeam --dist dist`: exit 0. `dist/update.json` SHA-256 is `3e32196584df695efb5944567e740229502b5e0df686a8ccbd17c41b0fb00392`.
 
 Final candidate artifacts:
-
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardTeam.exe` | 41,202,291 | `b6572d48ed9e16f5e3263354447bf062754817f609abf1bdd7111cd3fd8e6d62` |
-| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardAdmin.exe` | 41,164,506 | `4b2af34c63ef2edcd83a8c5640f8f8378e1b648219ab77eafee4de372af02272` |
-| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/adb-team-server.zip` | 30,878 | `7e8ba4e2bafda8fa1c84c4844543da069eb8245008fdd2c7edfbb5aa7eacf5fb` |
+| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardTeam.exe` | 41,202,476 | `d22a840c00c1dc11cfc0c239e047c6d5c168d968ee6a1e20070228d767970726` |
+| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/AdbForwardAdmin.exe` | 41,164,706 | `c7189e740d12a40c55b3c1d66675d814d3722405a802eb722faf409dfb0cc871` |
+| `C:/Users/admin38/orca/workspaces/adbtool/adbtool-enter-save-update-notes/dist/adb-team-server.zip` | 31,562 | `2e4f32d4affad62ffb3adbc622263bd0871651ff121f08102f97d355c8efae43` |
 
-The independently rebuilt artifacts are intentionally different bytes and are not claimed as the delivered set:
+Canonical user note (45 Unicode characters, 133 UTF-8 bytes, no trailing newline):
 
-| Rebuilt artifact in the fresh temporary worktree | Bytes | SHA-256 |
-|---|---:|---|
-| `C:/Users/admin38/AppData/Local/Temp/adbtool-mode-rebuild-2b11b49/dist/AdbForwardTeam.exe` | 41,201,599 | `3112625aba6ffc83b844274f39372aa3a1a1646a6acd66ad942464131dff4912` |
-| `C:/Users/admin38/AppData/Local/Temp/adbtool-mode-rebuild-2b11b49/dist/AdbForwardAdmin.exe` | 41,163,501 | `2dc9fe13a363a27536cd94a8293c0f76e6128f84ef4f424e71a99d890a634693` |
-| `C:/Users/admin38/AppData/Local/Temp/adbtool-mode-rebuild-2b11b49/dist/adb-team-server.zip` | 31,289 | `30d5dfb2bec9b2e372921b784b6ad33df4e2c05746100df5b40fb7fcc09848ae` |
+> 客户端与管理端新增/编辑服务器配置时，按回车即可校验并保存；修复回车直接退出未保存的问题。
 
-The `release_notes.json` file hash is `35e6b9b291eebbacaedbf309e89b328aa82770a2bfe64ec2f6e3d5e9aeba58be` when hashed as stored (588 bytes, LF), and `release_history.json` is `23afc15b7a518aba6ad41cb16215fc654ffb793d03eed88aabf9074f112a0623`. The canonical note hash above hashes only the exact task text.
+Canonical note SHA-256: `4600c2b822fdce81a261eea4dd5c6878232c9f772d52a845ddfa3ee5aad72541`.
 
-Artifact transcription has two explicit modes. `delivered_artifacts.json` (LF, SHA-256 `df6b90d5f15d5e463950fd8737d4f3920b675b798722241accd36d72d1b40b09`) is the fixed machine manifest for the delivered candidate byte set; the evidence table is checked against it. The default normal mode is an independent source rebuild: it validates manifest/hash formatting and evidence transcription but deliberately does not require ignored local `dist` files to equal historical delivered bytes, because PyInstaller EXEs and ZIP container headers are not byte-reproducible. Their structure, trimming, and isolated `--self-test` remain required in packaged tests. Setting `ADB_VERIFY_DELIVERED_ARTIFACTS` to `1`, `delivered`, or `strict` explicitly requires every local delivered EXE/ZIP to exist and match both declared byte size and 64-hex SHA-256 exactly; missing or differing files fail, never skip. Setting it to `0` or `independent` selects normal rebuild mode and any other value fails. Tests inject a non-delivered rebuild hash (accepted only in independent mode), exact delivered fixture bytes (accepted in strict mode), truncated/uppercase/wrong manifest hashes, and mutations on either side of the manifest/evidence transcription; all required comparisons remain exact.
+Release metadata/document hashes (canonical LF bytes):
 
-Trust boundary: `delivered_artifacts.json` is an unsigned reviewed Git blob with no MAC or digital signature and is not cryptographically self-authenticating. Strict mode proves exact agreement between local artifact bytes and this reviewed declaration; it is not supply-chain signing, signer authentication, or proof against a committer who coherently changes manifest, evidence transcription, and local artifact bytes together. The trust root is the reviewed and authorized Git commit plus an independently recorded external hash. The library rejects one-sided manifest/evidence changes and ambiguous type or transcription mutations, but must not be described as tamper-proof against a coherent self-edit.
+- `release_notes.json`: 588 bytes, `35e6b9b291eebbacaedbf309e89b328aa82770a2bfe64ec2f6e3d5e9aeba58be`.
+- `release_history.json`: 1,182 bytes, `9fbd5945921e1538a2f3b8c17450d37bc9f5aaed36dde4714c4e7efdc8533681`.
+- `delivered_artifacts.json`: 538 bytes, `656c12930a236d8f0baeb7fe49994e4e9da992d5fc52cf1d3c38273b9d9efec8`.
+- `delivery_evidence.py`: 7,779 bytes, `b122e41462e9e2c56ebedae7f0b93b91e491cbc882beeabee61a83f527b395e0`.
 
-## Phase boundary and unverified items
+The artifact table is the ordered, label/size/hash-bound transcription of `delivered_artifacts.json`; default independent-rebuild mode does not compare ignored local rebuild bytes to this fixed delivered set, while `ADB_VERIFY_DELIVERED_ARTIFACTS=delivered`/`strict`/`1` requires exact final bytes. Truncated, wrong, swapped, duplicated, moved, prefixed, suffixed, or 65/66-hex transcriptions fail. The unsigned-manifest trust boundary stated above remains in force: reviewed Git commit plus an independently recorded external hash is the trust root; strict mode is not code signing or supply-chain attestation.
 
-- Phase 1 leaves `version.py` at official `1.1.39`. Proposed next patch is `1.1.40`. No version bump, push, tag, or GitHub/Gitee publication was performed. QA PASS does not itself authorize publication; Phase 2 requires separate explicit release authorization and credentials.
-- Candidate EXEs correctly identify as 1.1.39, so no publishable 1.1.40 manifest was fabricated from them. CLI generators refuse version/build mismatch. Phase 2 must bump to 1.1.40, rerun the full suite, compileall/pip check, both builds and isolated self-tests, then generate final manifests and run the public post-release verifier plus old-version checks.
-- Actual public GitHub/Gitee metadata, final release URLs, and old v1.1.38/v1.1.39 online update checks are unverified until those authorized writes happen. Local unit and bare-remote tests validate the mechanisms but are not represented as live publication success.
+Publication status at this committed release evidence: final local gates above passed; GitHub Actions is the established GitHub publisher after pushing tag `v1.1.40`, and `publish_gitee_assets.py` is the established Gitee `release-assets` publisher. Post-publication checks must read the actual GitHub Release body and GitHub/Gitee `update.json` with `verify_release_notes.py`, then run the old v1.1.39 client and admin online update paths. Gitee has no formal Release body; its authoritative program-facing description is `release-assets/update.json.notes`. Credentials are never written to this repository or evidence.
