@@ -33,7 +33,7 @@ Checkout EOL is an explicit contract, not an accident of local Git configuration
 
 Every projection uses this source:
 
-- GitHub Release body: `.github/workflows/release.yml` resolves `release_notes.require_update_notes(APP_VERSION)` and passes `--notes $notes` to `gh release create`. `--generate-notes` and the old inline literal are removed.
+- GitHub Release body: `.github/workflows/release.yml` sets UTF-8, resolves `release_notes.require_update_notes(APP_VERSION)`, writes that exact literal to a UTF-8 `release-notes.txt`, and passes `--notes-file $notesFile` to `gh release create`. This avoids the Windows cp1252 capture failure seen in the first v1.1.40 Actions run; `--generate-notes` and the old inline literal stay removed.
 - GitHub update manifest: `release_manifest.py` takes the same literal, requires tag-after-v and manifest versions to match, requires the CLI version to equal `version.APP_VERSION`, and rejects any explicitly supplied `--notes` that differs from the source.
 - Gitee update manifest: `publish_gitee_assets.py` performs the same checks before creating a temporary repository, chunking, committing, or pushing. Gitee has no formal Release body and this publisher does not call Gitee Releases APIs; README now explicitly documents that platform/mechanism limit and requires the complete Chinese note in `release-assets/update.json.notes`, never a shortened English summary.
 - Client and admin prompts: both use `team_update.normalize_manifest` and `UpdateDialog`. The client now rejects empty or overlong notes and the generic fallback is removed. The dialog displays the complete released `notes` verbatim for both applications.

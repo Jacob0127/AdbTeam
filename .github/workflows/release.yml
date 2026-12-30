@@ -11,6 +11,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
 
@@ -28,8 +30,8 @@ jobs:
           if ("v$version" -ne "$env:GITHUB_REF_NAME") {
             throw "Tag $env:GITHUB_REF_NAME does not match version.py ($version)"
           }
-          $note = python -c "from version import APP_VERSION; from release_notes import require_update_notes; print(require_update_notes(APP_VERSION))"
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$note")) {
+          $note = python -c "from version import APP_VERSION; from release_notes import require_update_notes; require_update_notes(APP_VERSION); print('OK')"
+          if ($LASTEXITCODE -ne 0 -or $note -ne "OK") {
             throw "Release blocked: release_notes.json has no clear user-facing update note for $version"
           }
 
@@ -84,8 +86,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
-          $notes = python -c "from version import APP_VERSION; from release_notes import require_update_notes; print(require_update_notes(APP_VERSION))"
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$notes")) {
+          $verifyDir = Join-Path $env:RUNNER_TEMP "adbtool-release-verify"
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+          $notesFile = Join-Path $verifyDir "release-notes.txt"
+          $env:RELEASE_NOTE_FILE = $notesFile
+          python -c "import os; from version import APP_VERSION; from release_notes import require_update_notes; open(os.environ['RELEASE_NOTE_FILE'], 'w', encoding='utf-8', newline='').write(require_update_notes(APP_VERSION))"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $notesFile) -or (Get-Item -LiteralPath $notesFile).Length -eq 0) {
             throw "Release blocked: release_notes.json has no publishable note for this version"
           }
           gh release create $env:GITHUB_REF_NAME `
@@ -95,11 +101,9 @@ jobs:
             dist\update.json `
             --repo $env:GITHUB_REPOSITORY `
             --title "ADB Team $env:GITHUB_REF_NAME" `
-            --notes $notes `
+            --notes-file $notesFile `
             --latest
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }
-          $verifyDir = Join-Path $env:RUNNER_TEMP "adbtool-release-verify"
-          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
           gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json tagName,body,isDraft,isPrerelease | Set-Content -Encoding utf8 (Join-Path $verifyDir "release.json")
           if ($LASTEXITCODE -ne 0) { throw "Cannot read published GitHub Release description" }
           gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern update.json --dir $verifyDir --clobber

@@ -334,7 +334,10 @@ class ReleaseNotesGateTests(unittest.TestCase):
         self.assertNotIn("--generate-notes", workflow)
         self.assertNotIn("修复 Windows 深色系统", workflow)
         self.assertIn("require_update_notes(APP_VERSION)", workflow)
-        self.assertIn("--notes $notes", workflow)
+        self.assertIn("PYTHONIOENCODING: utf-8", workflow)
+        self.assertIn("--notes-file $notesFile", workflow)
+        self.assertIn("RELEASE_NOTE_FILE", workflow)
+        self.assertNotIn("--notes $notes", workflow)
         self.assertIn(
             "python release_manifest.py --version $version --tag $env:GITHUB_REF_NAME --dist dist",
             workflow)
